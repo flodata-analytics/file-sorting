@@ -1,0 +1,77 @@
+import { useEffect, useState } from "react";
+import { ExternalLink, FileText, FolderOpen } from "lucide-react";
+import Modal from "./Modal.jsx";
+import { api, bytes, n } from "../lib.js";
+
+/** Browse one sorted folder: every file with Claude's summary; open it or move it elsewhere. */
+export default function FolderModal({ job, folder, onClose, notify, onChanged }) {
+  const [files, setFiles] = useState(null);
+  const [q, setQ] = useState("");
+  const canMove = !["queued", "running"].includes(job.status);
+  const targets = [...job.all_folders, { key: "_review", name: "Needs review" }, { key: "_duplicates", name: "Duplicates" }];
+
+  const load = () => api(`/jobs/${job.id}/folder/${folder.key}`).then(setFiles).catch((e) => notify(e.message));
+  useEffect(() => { load(); }, [folder.key, job.version]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const move = async (f, to) => {
+    try {
+      await api(`/jobs/${job.id}/move`, { method: "POST", body: { file_id: f.id, to } });
+      notify(`Moved ${f.name} to ${targets.find((t) => t.key === to)?.name}.`);
+      onChanged?.();
+    } catch (e) {
+      notify(e.message);
+    }
+  };
+  const open = (path) => api("/open", { method: "POST", body: { path } }).catch((e) => notify(e.message));
+
+  const shown = (files ?? []).filter((f) =>
+    !q || `${f.name} ${f.summary}`.toLowerCase().includes(q.toLowerCase()));
+  const dir = files?.[0]?.dest?.replace(/[\\/][^\\/]+$/, "");
+
+  return (
+    <Modal
+      wide
+      title={folder.name}
+      subtitle={files ? `${n(files.length)} ${files.length === 1 ? "file" : "files"} · ${bytes(files.reduce((s, f) => s + f.bytes, 0))}` : "Loading…"}
+      onClose={onClose}
+      footer={
+        <>
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search names and summaries…"
+            className="w-64 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-[12.5px] outline-none focus:border-zinc-950 dark:border-zinc-800 dark:bg-zinc-950" />
+          {dir && (
+            <button onClick={() => open(dir)}
+              className="ml-auto flex items-center gap-1.5 rounded-lg border border-zinc-200 px-3 py-1.5 text-[12.5px] font-medium dark:border-zinc-800">
+              <FolderOpen size={13} /> Open this folder
+            </button>
+          )}
+        </>
+      }
+    >
+      <ul className="divide-y divide-zinc-100 dark:divide-zinc-900">
+        {shown.map((f) => (
+          <li key={f.id} className="flex items-center gap-3 py-2.5">
+            <FileText size={16} className="shrink-0 text-zinc-400" />
+            <div className="min-w-0 flex-1">
+              <div className="truncate font-mono text-[12px]" title={f.src}>{f.name}</div>
+              <div className="truncate text-[12px] text-zinc-500" title={f.summary}>
+                {f.summary || "–"}
+                <span className="text-zinc-400"> · {f.pages ? `${f.pages} ${f.pages === 1 ? "page" : "pages"} · ` : ""}{bytes(f.bytes)}</span>
+                {f.note && <span className="text-zinc-400"> · {f.note}</span>}
+              </div>
+            </div>
+            <button onClick={() => open(f.dest)} title="Open the PDF"
+              className="grid h-7 w-7 place-items-center rounded-md text-zinc-500 hover:bg-zinc-100 hover:text-zinc-950 dark:hover:bg-zinc-900 dark:hover:text-white">
+              <ExternalLink size={13} />
+            </button>
+            <select value={folder.key} disabled={!canMove} onChange={(e) => move(f, e.target.value)}
+              title={canMove ? "Move to another folder" : "Available when sorting has finished"}
+              className="w-44 rounded-md border border-zinc-200 bg-white px-2 py-1 text-[12px] disabled:opacity-40 dark:border-zinc-800 dark:bg-zinc-950">
+              {targets.map((t) => <option key={t.key} value={t.key}>{t.key === folder.key ? `In: ${t.name}` : `Move to ${t.name}`}</option>)}
+            </select>
+          </li>
+        ))}
+        {files && !shown.length && <li className="py-6 text-center text-[12.5px] text-zinc-500">Nothing here.</li>}
+      </ul>
+    </Modal>
+  );
+}

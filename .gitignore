@@ -1,0 +1,41 @@
+# PDF sorter: keep out of git anything private, generated or machine-specific.
+
+# ---- private: the person's documents and settings (never commit) ----
+# temp files and page previews made from their PDFs
+backend/work/
+# their own folder list; may name clients (the defaults live in categories.default.json)
+backend/categories.json
+# sorted copies, if ever made inside this folder
+*(sorted)/
+sorted.csv
+*.pdf
+
+# ---- backend (Python) ----
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# ---- frontend (Node / Vite) ----
+node_modules/
+frontend/dist/
+.vite/
+*.local
+npm-debug.log*
+
+# ---- secrets ----
+.env
+.env.*
+!.env.example
+
+# ---- editors and OS ----
+.vscode/
+.idea/
+.claude/settings.local.json
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log

@@ -1,0 +1,293 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { LayoutGroup, motion } from "motion/react";
+import { FolderOpen, Moon, Sun, Trash2 } from "lucide-react";
+import ConfigPanel from "./components/ConfigPanel.jsx";
+import StatsRow from "./components/StatsRow.jsx";
+import CategoryCard from "./components/CategoryCard.jsx";
+import Globe from "./components/Globe.jsx";
+import FoldersModal from "./components/FoldersModal.jsx";
+import FolderModal from "./components/FolderModal.jsx";
+import ConfirmDialog from "./components/ConfirmDialog.jsx";
+import { api, duration, n } from "./lib.js";
+
+const saved = (k, d) => {
+  try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; }
+};
+
+const TERMINAL = ["done", "cancelled", "error"];
+
+export default function App() {
+  const [dark, setDark] = useState(() => saved("dark", false));
+  const [cfg, setCfg] = useState(() => ({
+    source: "", destination: "", mode: "claude", recursive: false, limit: 0, ...saved("cfg", {}),
+  }));
+  const [source, setSource] = useState(null);     // live scan of the source folder
+  const [health, setHealth] = useState(null);
+  const [categories, setCategories] = useState([]);
+  const [defaults, setDefaults] = useState([]);
+  const [job, setJob] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [toast, setToast] = useState(null);
+  const [canRemove, setCanRemove] = useState(() => saved("canRemove", false));
+  const [editing, setEditing] = useState(false);
+  const [openFolder, setOpenFolder] = useState(null);
+  const [flying, setFlying] = useState(() => new Set());   // sorted files whose page is still flying to its card
+  const esRef = useRef(null);
+  const toastTimer = useRef(null);
+
+  const running = job && !TERMINAL.includes(job.status);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", dark);
+    localStorage.setItem("dark", JSON.stringify(dark));
+  }, [dark]);
+  useEffect(() => localStorage.setItem("cfg", JSON.stringify(cfg)), [cfg]);
+  useEffect(() => localStorage.setItem("canRemove", JSON.stringify(canRemove)), [canRemove]);
+  useEffect(() => {
+    api("/health").then(setHealth).catch(() => setHealth(null));
+    api("/categories").then(setCategories).catch(() => {});
+    api("/categories/default").then(setDefaults).catch(() => {});
+  }, []);
+
+  const notify = useCallback((msg) => {
+    setToast(msg);
+    clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 6000);
+  }, []);
+
+  // ---- live source detection: debounce on typing, then re-scan every 2s ----
+  useEffect(() => {
+    if (!cfg.source.trim()) { setSource(null); return; }
+    let alive = true;
+    const q = new URLSearchParams({ path: cfg.source, recursive: cfg.recursive, destination: cfg.destination });
+    const tick = () => api(`/scan?${q}`).then((r) => alive && setSource(r)).catch(() => {});
+    setSource(null);
+    const t0 = setTimeout(tick, 350);
+    const iv = setInterval(tick, 2000);
+    return () => { alive = false; clearTimeout(t0); clearInterval(iv); };
+  }, [cfg.source, cfg.recursive, cfg.destination]);
+
+  // ---- a sample of the folder's PDFs, so the globe shows real pages before sorting ----
+  const [previews, setPreviews] = useState([]);
+  useEffect(() => {
+    if (!source?.exists || !source.count) { setPreviews([]); return; }
+    let alive = true;
+    const q = new URLSearchParams({ path: cfg.source, recursive: cfg.recursive, destination: cfg.destination });
+    api(`/previews?${q}`).then((r) => alive && setPreviews(r.files)).catch(() => {});
+    return () => { alive = false; };
+  }, [source?.exists, source?.count, cfg.source, cfg.recursive, cfg.destination]);
+
+  // ---- live job updates over server-sent events ----
+  const follow = useCallback((id) => {
+    esRef.current?.close();
+    const es = new EventSource(`/api/jobs/${id}/events`);
+    esRef.current = es;
+    es.onmessage = (e) => {
+      const s = JSON.parse(e.data);
+      setJob(s);
+      if (s.processed > 0) setCanRemove(true);
+      if (TERMINAL.includes(s.status)) {
+        es.close();
+        if (s.status === "error" && s.error) notify(s.error);
+      }
+    };
+    es.onerror = () => {
+      es.close();
+      api(`/jobs/${id}`).then(setJob).catch(() => {});
+    };
+    localStorage.setItem("lastJob", JSON.stringify(id));
+  }, [notify]);
+
+  // reconnect to the last sort after a page refresh
+  useEffect(() => {
+    const id = saved("lastJob", null);
+    if (id) api(`/jobs/${id}`).then((s) => { setJob(s); if (!TERMINAL.includes(s.status)) follow(id); }).catch(() => {});
+    return () => esRef.current?.close();
+  }, [follow]);
+
+  // keep the open folder in sync while files land
+  useEffect(() => {
+    if (!openFolder || !job) return;
+    const fresh = [...job.categories, ...job.special].find((c) => c.key === openFolder.key);
+    if (fresh && fresh.count !== openFolder.count) setOpenFolder(fresh);
+  }, [job, openFolder]);
+
+  const start = async () => {
+    setBusy(true);
+    try {
+      const { id } = await api("/jobs", { method: "POST", body: cfg });
+      setJob(null);
+      follow(id);
+    } catch (e) {
+      notify(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const stop = () => job && api(`/jobs/${job.id}/cancel`, { method: "POST" });
+
+  const [askRemove, setAskRemove] = useState(false);
+  const removeCopies = async () => {
+    setBusy(true);
+    try {
+      const r = await api("/remove-copies", { method: "POST", body: { source: cfg.source, destination: cfg.destination } });
+      notify(`Removed ${n(r.removed)} sorted copies. Your originals are unchanged.`);
+      setJob(null);
+      setCanRemove(false);
+      localStorage.removeItem("lastJob");
+    } catch (e) {
+      notify(e.message);
+    } finally {
+      setBusy(false);
+      setAskRemove(false);
+    }
+  };
+
+  const browse = async (field) => {
+    try {
+      const { path } = await api("/pick-folder", { method: "POST" });
+      if (path) setCfg((c) => ({ ...c, [field]: path }));
+    } catch (e) {
+      notify(e.message);
+    }
+  };
+
+  const openDest = () => job && api("/open", { method: "POST", body: { path: job.destination } }).catch((e) => notify(e.message));
+
+  const regular = job?.categories ?? [];
+  const special = job?.special ?? [
+    { key: "_duplicates", name: "Duplicates", count: 0, bytes: 0, recent: [] },
+    { key: "_review", name: "Needs review", count: 0, bytes: 0, recent: [] },
+  ];
+  const folderName = (cfg.source || "").split(/[\\/]/).filter(Boolean).pop() || "your PDFs";
+  const eta = job && running && job.processed > 0 ? (job.elapsed / job.processed) * (job.total - job.processed) : null;
+  const preparing = running && job.total && job.prepared < job.total;
+
+  return (
+    <div className="mx-auto flex min-h-full max-w-[1400px] flex-col gap-4 px-5 py-5">
+      <header className="flex flex-wrap items-center gap-3">
+        <h1 className="text-[22px] font-semibold tracking-tight">Sorting {folderName}</h1>
+        {source?.exists && (
+          <span className="num rounded-md border border-zinc-200 px-1.5 py-0.5 font-mono text-[11px] font-semibold dark:border-zinc-800">
+            {n(job?.total || source.count)}
+          </span>
+        )}
+        <span className="max-w-[40ch] truncate font-mono text-[11.5px] text-zinc-500">{cfg.source}</span>
+
+        <div className="ml-auto flex items-center gap-2">
+          {job && (
+            <span className="flex items-center gap-2 rounded-full border border-zinc-200 px-3 py-1 text-[12px] dark:border-zinc-800">
+              <span className={`h-1.5 w-1.5 rounded-full bg-zinc-950 dark:bg-white ${running ? "animate-pulse" : ""}`} />
+              {preparing ? `Reading files ${n(job.prepared)}/${n(job.total)}` : job.phase}
+              <span className="text-zinc-400">
+                · {duration(job.elapsed)}{eta != null ? ` · ~${duration(eta)} left` : ""}
+              </span>
+            </span>
+          )}
+          {job && job.processed > 0 && (
+            <button onClick={openDest}
+              className="flex items-center gap-1.5 rounded-lg border border-zinc-200 px-3 py-1.5 text-[12px] font-medium hover:bg-zinc-50 dark:border-zinc-800 dark:hover:bg-zinc-900">
+              <FolderOpen size={13} /> Open sorted folder
+            </button>
+          )}
+          <button onClick={() => setDark((d) => !d)} aria-label="Toggle theme"
+            className="grid h-8 w-8 place-items-center rounded-lg border border-zinc-200 hover:bg-zinc-50 dark:border-zinc-800 dark:hover:bg-zinc-900">
+            {dark ? <Sun size={14} /> : <Moon size={14} />}
+          </button>
+        </div>
+      </header>
+
+      <ConfigPanel
+        cfg={cfg} setCfg={setCfg} source={source} health={health} categories={categories}
+        running={running} busy={busy} canRemove={canRemove}
+        onStart={start} onStop={stop} onRemove={() => setAskRemove(true)} onBrowse={browse}
+        onEditFolders={() => setEditing(true)}
+      />
+
+      <StatsRow source={source} job={job} />
+
+      <LayoutGroup>
+        <div className="grid flex-1 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(300px,360px)_280px]">
+          <section>
+            <div className="mb-2 flex justify-between px-1">
+              <span className="label">Folders {job?.status === "done" && "· click one to see every file"}</span>
+              <span className="label num">{n(job?.sorted ?? 0)}</span>
+            </div>
+            {regular.length ? (
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(230px,1fr))] items-start gap-3">
+                {regular.map((c) => <CategoryCard key={c.key} cat={c} onOpen={setOpenFolder} flying={flying} jobId={job?.id} />)}
+              </div>
+            ) : (
+              <div className="grid h-48 place-items-center rounded-xl border border-dashed border-zinc-200 text-center text-[12.5px] text-zinc-400 dark:border-zinc-800">
+                <div>
+                  Folders fill up here as files are sorted.
+                  <br />
+                  {cfg.mode === "claude"
+                    ? "Claude reads each PDF, picks a folder and writes a one-line summary."
+                    : "Keyword mode uses 12 fixed folders (invoices, resumes, maps, government notices…)."}
+                </div>
+              </div>
+            )}
+          </section>
+
+          <Globe job={job} idleCount={source?.exists ? (cfg.limit ? Math.min(cfg.limit, source.count) : source.count) : 0} previews={previews} setHidden={setFlying} pending={flying.size} />
+
+          <section>
+            <div className="mb-2 flex justify-between px-1">
+              <span className="label">Set aside</span>
+              <span className="label num">{n((job?.duplicates ?? 0) + (job?.review ?? 0))}</span>
+            </div>
+            <div className="flex flex-col gap-3">
+              {special.map((c) => <CategoryCard key={c.key} cat={c} tone="special" onOpen={setOpenFolder} flying={flying} jobId={job?.id} />)}
+              <p className="px-1 text-[11px] leading-relaxed text-zinc-500">
+                <b>Duplicates</b>: identical files, or the same text saved again. The oldest copy is sorted normally.
+                <br />
+                <b>Needs review</b>: files Claude couldn't label.
+              </p>
+            </div>
+          </section>
+        </div>
+      </LayoutGroup>
+
+      {editing && (
+        <FoldersModal
+          initial={categories} defaults={defaults} source={source?.exists ? cfg.source : ""} recursive={cfg.recursive}
+          notify={notify} onClose={() => setEditing(false)}
+          onSave={(c) => { setCategories(c); setEditing(false); notify(`Saved ${c.length} folders.`); }}
+        />
+      )}
+      {openFolder && job && (
+        <FolderModal job={job} folder={openFolder} notify={notify} onClose={() => setOpenFolder(null)}
+          onChanged={() => api(`/jobs/${job.id}`).then(setJob).catch(() => {})} />
+      )}
+
+      <ConfirmDialog
+        open={askRemove} danger icon={Trash2} busy={busy}
+        title="Delete the sorted copies?"
+        confirmLabel={busy ? "Deleting…" : "Delete copies"}
+        onConfirm={removeCopies} onCancel={() => setAskRemove(false)}
+      >
+        {job?.processed ? <>This removes the <b className="text-zinc-900 dark:text-zinc-100">{n(job.processed)} copies</b> made by the last sort</> : <>This removes the copies made by the last sort</>}
+{(job?.destination || cfg.destination || source?.default_destination) ? " from:" : "."}
+        {(job?.destination || cfg.destination || source?.default_destination) && (
+          <span title={job?.destination || cfg.destination || source?.default_destination}
+            className="mt-1.5 block truncate rounded-md border border-zinc-200 px-2 py-1 font-mono text-[11px] text-zinc-800 [direction:rtl] dark:border-zinc-800 dark:text-zinc-200">
+            {"‎"}{job?.destination || cfg.destination || source?.default_destination}
+          </span>
+        )}
+        <span className="mt-2.5 flex items-center gap-2 rounded-lg bg-zinc-50 px-3 py-2 text-[12px] text-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">
+          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
+          Your original PDFs are not touched.
+        </span>
+      </ConfirmDialog>
+
+      {toast && (
+        <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }}
+          className="fixed bottom-5 left-1/2 z-50 max-w-xl -translate-x-1/2 rounded-xl bg-zinc-950 px-4 py-3 text-[12.5px] text-white shadow-xl dark:bg-white dark:text-black">
+          {toast}
+        </motion.div>
+      )}
+    </div>
+  );
+}

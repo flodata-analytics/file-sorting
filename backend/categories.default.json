@@ -1,0 +1,20 @@
+[
+ {"key": "invoices",     "label": "Invoices",                         "rule": "bills from a supplier or seller asking for payment: tax invoices, GST invoices, proforma invoices, quotations, estimates, purchase orders, credit and debit notes"},
+ {"key": "receipts",     "label": "Receipts",                         "rule": "proof that something was paid: payment receipts, order confirmations, payment screenshots"},
+ {"key": "bank",         "label": "Bank statements",                  "rule": "bank and credit-card statements, account summaries, passbooks, loan statements"},
+ {"key": "bills",        "label": "Bills and utilities",              "rule": "electricity, water, gas, phone, internet and other recurring household bills"},
+ {"key": "tax",          "label": "Tax documents",                    "rule": "tax returns, Form 16, GST filings, TDS certificates, income-tax and GST notices"},
+ {"key": "insurance",    "label": "Insurance",                        "rule": "insurance policies, policy schedules, claims, premium notices"},
+ {"key": "legal",        "label": "Contracts and legal",              "rule": "agreements, contracts, NDAs, leases, sale deeds, affidavits, court papers, legal notices sent by lawyers, terms"},
+ {"key": "resumes",      "label": "Resumes and CVs",                  "rule": "a person's resume, CV or biodata listing their education, skills and work experience; also cover letters and portfolios"},
+ {"key": "hr",           "label": "Jobs and HR",                      "rule": "offer letters, appointment letters, payslips, salary slips, experience and relieving letters, job descriptions (resumes go in Resumes and CVs)"},
+ {"key": "government",   "label": "Government documents and notices", "rule": "anything issued by a government body: notifications, circulars, office orders, gazettes, public notices, municipal or authority notices, government forms and applications, RTI replies (tax papers go in Tax documents; ID cards go in Certificates and IDs)"},
+ {"key": "maps",         "label": "Maps and plans",                   "rule": "maps and drawings of places: location and route maps, site plans, layout and master plans, floor plans, survey and land-record maps, zoning maps"},
+ {"key": "certificates", "label": "Certificates and IDs",             "rule": "certificates, mark sheets, degrees, ID cards such as Aadhaar, PAN, passport, voter ID and driving licence"},
+ {"key": "travel",       "label": "Travel",                           "rule": "tickets, boarding passes, itineraries, hotel and travel bookings, visas"},
+ {"key": "reports",      "label": "Reports and analysis",             "rule": "reports, research, analysis, data summaries, meeting notes, minutes"},
+ {"key": "marketing",    "label": "Brochures and marketing",          "rule": "brochures, catalogues, company profiles, service sheets, pitch and sales material (a property brochure with a location map still goes here)"},
+ {"key": "design",       "label": "Design and product docs",          "rule": "design specs, colour and brand guides, UI mockups, redesign summaries, product or project briefs"},
+ {"key": "manuals",      "label": "Manuals and guides",               "rule": "user manuals, how-to guides, handbooks, instructions, course material"},
+ {"key": "other",        "label": "Other",                            "rule": "anything that fits none of the folders above"}
+]
