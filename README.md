@@ -52,7 +52,7 @@ The dashboard opens at http://localhost:5173. Pick your **PDF folder**, then **S
 
 **Next time:** just double-click `start.bat` in the `file-sorting` folder. To stop it, close the two black windows.
 
-## The dashboard
+## The dashboard  (dummy)
 
 | | |
 |---|---|
