@@ -1,6 +1,7 @@
 """Runs Claude Code headless (`claude -p`) on the person's own Claude plan. No API key needed."""
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -18,6 +19,36 @@ class ClaudeCodeError(Exception):
 
 class NotInstalled(ClaudeCodeError):
     pass
+
+
+# Claude Code words these messages in several ways, and the wording changes between versions.
+_LIMIT = re.compile(
+    r"(usage|weekly|session|daily|monthly|5-hour|five-hour|opus|sonnet|plan)\s+limit"
+    r"|limit\s+(reached|exceeded|hit)|hit\s+your\s+limit|reached\s+your\s+(usage\s+)?limit"
+    r"|out\s+of\s+(extra\s+)?usage|credit\s+balance\s+is\s+too\s+low|quota", re.I)
+_AUTH = re.compile(
+    r"log\s?in|/login|not\s+logged|sign(ed)?\s?in|authenticat|oauth|invalid\s+api\s+key|api\s+key"
+    r"|unauthori[sz]ed|token\s+(has\s+)?expired|credentials", re.I)
+_RESETS = re.compile(r"resets?\s+(?:at\s+|on\s+|in\s+)?([^|.\n]{2,40})", re.I)
+
+
+def problem(message: str) -> dict | None:
+    """Why Claude stopped, when it is something that waiting or a retry will not fix in this run.
+    Returns {"kind": "limit" | "auth", "resets": "3pm (Asia/Calcutta)" or None}, or None for a passing hiccup."""
+    if _LIMIT.search(message):
+        resets = None
+        m = _RESETS.search(message)
+        if m:
+            resets = m.group(1).strip(" ·∙-")
+        else:  # older wording: "Claude AI usage limit reached|1767225600" (a Unix time)
+            t = re.search(r"\|(\d{10})\b", message)
+            if t:
+                import datetime
+                resets = datetime.datetime.fromtimestamp(int(t.group(1))).strftime("%d %b, %I:%M %p").lstrip("0")
+        return {"kind": "limit", "resets": resets}
+    if _AUTH.search(message):
+        return {"kind": "auth", "resets": None}
+    return None
 
 
 def find_claude() -> str | None:

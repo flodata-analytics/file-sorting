@@ -41,7 +41,7 @@ export default function CategoryCard({ cat, tone = "default", onOpen, flying, jo
         <AnimatePresence initial={false}>
           {cat.recent.map((f) => (
             <FileTile key={f.id} file={f} dim={special} waiting={flying?.has(f.id)}
-              thumb={jobId ? `/api/jobs/${jobId}/thumb/${f.id}` : undefined} />
+              thumb={jobId ? `/api/jobs/${jobId}/thumb/${f.id}` : f.path ? `/api/thumb?path=${encodeURIComponent(f.path)}` : undefined} />
           ))}
         </AnimatePresence>
         {hidden > 0 && (

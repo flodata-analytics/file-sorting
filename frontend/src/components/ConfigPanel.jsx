@@ -74,7 +74,7 @@ const estimate = (count, mode, health, model) => {
 
 export default function ConfigPanel({
   cfg, setCfg, source, health, categories, running, canRemove, busy,
-  onStart, onStop, onRemove, onBrowse, onEditFolders,
+  onStart, onStop, onRemove, onBrowse, onEditFolders, resumeLeft,
 }) {
   const set = (k) => (v) => setCfg((c) => ({ ...c, [k]: v }));
   const count = source?.exists ? (cfg.limit ? Math.min(cfg.limit, source.count) : source.count) : 0;
@@ -195,7 +195,7 @@ export default function ConfigPanel({
             <button type="button" onClick={onStart} disabled={!source?.exists || !source.count || busy || claudeMissing}
               className="flex items-center gap-1.5 rounded-lg bg-zinc-950 px-4 py-2 text-[12.5px] font-semibold text-white hover:bg-zinc-800 disabled:opacity-30 dark:bg-white dark:text-black dark:hover:bg-zinc-200">
               {busy ? <LoaderCircle size={14} className="animate-spin" /> : <Play size={13} fill="currentColor" />}
-              Start sorting
+              {resumeLeft ? `Continue sorting · ${n(resumeLeft)} left` : "Start sorting"}
             </button>
           )}
         </div>

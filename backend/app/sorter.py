@@ -30,6 +30,8 @@ WORKERS = int(os.environ.get("CLAUDE_WORKERS", 4))
 DEMO_DELAY = float(os.environ.get("SORTER_DEMO_DELAY", "0") or 0)  # keyword mode: pause per file, to watch it
 
 DUP, REVIEW = "_duplicates", "_review"
+# notes on a file that mean "Claude should look at this again when carrying on"
+FAILED, FALLBACK = "claude failed", "sorted by keywords"
 SPECIAL = {DUP: "_Duplicates", REVIEW: "_Needs_Review"}
 
 
@@ -154,12 +156,15 @@ def shown(rec: dict) -> str:
 
 class Job:
     def __init__(self, source: Path, destination: Path, mode: str, recursive: bool, limit: int = 0,
-                 model: str = claude_code.MODEL, rename: bool = False):
+                 model: str = claude_code.MODEL, rename: bool = False, keywords_fallback: bool = False):
         self.id = uuid.uuid4().hex[:10]
         self.source, self.destination = source, destination
         self.mode, self.recursive, self.limit, self.model = mode, recursive, limit, model
         self.rename = rename and mode == "claude"  # rename unclear names of the sorted copies (Claude mode only)
         self.renamed = 0
+        # "finish the rest with keywords": Claude's folders, but keyword rules decide (after a plan limit)
+        self.keywords_fallback = keywords_fallback and mode == "claude"
+        self.stop: dict | None = None  # why the run stopped early: {"kind", "message", "resets"} (for the pop-up)
         self.cats = load_categories() if mode == "claude" else KEYWORD_CATEGORIES + [
             {"key": "other", "label": "Other", "rule": ""}]
         self.labels = {c["key"]: c["label"] for c in self.cats} | {DUP: "Duplicates", REVIEW: "Needs review"}
@@ -181,6 +186,7 @@ class Job:
         self.extra_folders: list[str] = []         # folders from an earlier run that are not in today's list
         self.resumed = 0
         self.save_lock = threading.Lock()
+        self.prev_meta: dict = {}  # totals saved by an earlier run into this sorted folder (tokens…)
         self.last_save = 0.0
         self.started = time.time()
         self.finished: float | None = None
@@ -220,6 +226,7 @@ class Job:
                 "in_flight": list(self.in_flight.values())[:40],
                 "in_flight_count": len(self.in_flight),
                 "resumed": self.resumed, "rename": self.rename, "renamed": self.renamed,
+                "stop": self.stop, "keywords_fallback": self.keywords_fallback,
             }
 
     def folder_files(self, key: str) -> list[dict]:
@@ -339,8 +346,9 @@ class Job:
         with self.lock:
             self.status, self.phase = "running", "Finding files"
             self._bump()
-        if self.mode == "claude" and not claude_code.find_claude():
+        if self.mode == "claude" and not self.keywords_fallback and not claude_code.find_claude():
             self.error = "Claude Code was not found on this computer. Install it and sign in, or use Keywords mode."
+            self.stop = {"kind": "missing", "message": self.error, "resets": None}
             raise InterruptedError
         paths = list_files(self.source, self.recursive, self.destination)
         if self.limit and self.limit < len(paths):
@@ -422,7 +430,7 @@ class Job:
         dupes = [d for d in dupes if not d[0]["done"]]
 
         # 3. label
-        if self.mode == "claude":
+        if self.mode == "claude" and not self.keywords_fallback:
             self._label_with_claude(originals)
         else:
             self._label_with_keywords(originals)
@@ -436,9 +444,30 @@ class Job:
             # if the kept copy was renamed, the duplicate gets the same name, so the pair is easy to match
             self._place(rec["id"], DUP, f"{kind}: copy of {shown(keep)}", match_name=keep.get("renamed") or "")
 
+    def _keyword_map(self) -> dict[str, str]:
+        """Keyword folder -> the person's own folder with a matching word (e.g. Bank_Statements -> "bank").
+        Keyword folders with no match send their files to Needs review instead of guessing."""
+        words = {
+            "Resumes_CVs": ("resume", "cv", "biodata"), "Bank_Statements": ("bank", "statement"),
+            "Certificates": ("certificate",), "Utility_Bills": ("bill", "utilit"), "Invoices": ("invoice",),
+            "Receipts": ("receipt",), "Offer_Letters_Employment": ("hr", "job", "offer", "employ", "salary"),
+            "Insurance": ("insurance", "polic"), "Travel": ("travel", "ticket", "trip"),
+            "Meeting_Notes": ("meeting", "minutes", "report"), "Maps_and_Plans": ("map", "plan"),
+            "Government_Notices": ("government", "govt", "notice"),
+        }
+        out = {}
+        for kw, hints in words.items():
+            for c in self.cats:
+                text = f"{c['key']} {c['label']}".lower()
+                if any(re.search(rf"(?<![a-z]){h}", text) for h in hints):
+                    out[kw] = c["key"]
+                    break
+        return out
+
     def _label_with_keywords(self, originals: list[dict]):
+        mapped = self._keyword_map() if self.keywords_fallback else None
         with self.lock:
-            self.phase = "Sorting with keywords"
+            self.phase = "Finishing with keywords (free)" if mapped is not None else "Sorting with keywords"
             self._bump()
 
         def one(rec):
@@ -449,6 +478,10 @@ class Job:
             if DEMO_DELAY:
                 time.sleep(DEMO_DELAY)
             folder, reason = classify_keywords.classify(Path(rec["src"]), rec["text"])
+            if mapped is not None:  # into the person's own folders; marked so Claude can re-check it later
+                key = mapped.get(folder, REVIEW)
+                self._place(rec["id"], key, f"keywords (Claude limit): {reason}", note=FALLBACK)
+                return
             key = REVIEW if folder == classify_keywords.REVIEW else folder.lower()
             self._place(rec["id"], key, reason)
 
@@ -462,7 +495,7 @@ class Job:
             self.batches_total = len(batches)
             self.phase = f"Claude is reading ({self.model.capitalize()}, {WORKERS} at a time)"
             self._bump()
-        fatal = []
+        fatal: list[dict] = []
 
         def one(batch: list[dict]):
             if self.cancel_event.is_set():
@@ -482,14 +515,14 @@ class Job:
                 try:
                     got, tin, tout, cost = claude_code.classify_batch(items, self.cats, self.model, self.rename)
                 except claude_code.NotInstalled as e:
-                    fatal.append(str(e))
+                    fatal.append({"kind": "missing", "message": str(e), "resets": None})
                     self.cancel_event.set()
                     return
                 except claude_code.ClaudeCodeError as e:
                     why = str(e)
-                    low = why.lower()
-                    if "login" in low or "api key" in low or "authenticat" in low or "usage limit" in low:
-                        fatal.append(why)
+                    p = claude_code.problem(why)
+                    if p:  # plan limit or signed out: retrying will not help, so stop the whole run cleanly
+                        fatal.append({**p, "message": why})
                         self.cancel_event.set()
                         return
                     continue
@@ -513,7 +546,8 @@ class Job:
                     key, summary, new_name, score = answers[r["id"]]
                     self._place(r["id"], key, summary, new_name=new_name, name_score=score)
                 else:
-                    self._place(r["id"], REVIEW, f"Claude could not label it ({why[:80]})")
+                    # marked, so carrying on later asks Claude again instead of keeping it in Needs review
+                    self._place(r["id"], REVIEW, f"Claude could not label it ({why[:80]})", note=FAILED)
                 time.sleep(gap)
             with self.lock:
                 self.batches_done += 1
@@ -523,7 +557,8 @@ class Job:
             for f in as_completed([pool.submit(one, b) for b in batches]):
                 f.result()
         if fatal:
-            self.error = f"Claude Code stopped: {fatal[0]}"
+            self.stop = fatal[0]
+            self.error = f"Claude Code stopped: {fatal[0]['message']}"
             raise InterruptedError
         self._check()
 
@@ -552,6 +587,8 @@ class Job:
                 "about": "Progress of the file sorter, so a stopped run can carry on. Safe to delete: the next run "
                          "then starts from the beginning.",
                 "version": 1, "source": str(self.source), "saved": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "mode": self.mode, "model": self.model if self.mode == "claude" else None,
+                "tokens_in": self.tokens_in, "tokens_out": self.tokens_out, "cost_usd": round(self.cost, 4),
                 "files": [{"src": f["src"], "bytes": f["bytes"], "mtime_ns": f.get("mtime_ns", 0),
                            "sha": f.get("sha"), "text_hash": f.get("text_hash"),
                            "folder": f["folder"], "label": self.labels.get(f["folder"], f["folder"]),
@@ -575,6 +612,7 @@ class Job:
         try:
             if prog.exists():
                 data = json.loads(prog.read_text(encoding="utf-8"))
+                self.prev_meta = {k: v for k, v in data.items() if k != "files"}
                 return data.get("files", [])
             if log.exists():  # sorted by an older version: no fingerprints, so trust it if the copy is still there
                 by_label = {v: k for k, v in self.labels.items()}
@@ -608,6 +646,16 @@ class Job:
                     except OSError:
                         pass
                     continue
+                redo = p.get("note") == FAILED or (p.get("note") == FALLBACK and not self.keywords_fallback)
+                if "bytes" in p and redo:
+                    # Claude failed on it last time (or keywords stood in): drop that copy and let Claude try again
+                    try:
+                        if (self.destination.resolve() in dest.resolve().parents
+                                and dest.resolve() != Path(rec["src"]).resolve() and dest.is_file()):
+                            dest.unlink()
+                    except OSError:
+                        pass
+                    continue
                 if not dest.is_file():
                     continue  # its sorted copy was deleted: sort it again
                 key = p["folder"]
@@ -632,9 +680,70 @@ class Job:
                     self.review += 1
                 n += 1
             self.resumed = n
+            if n:  # carry on counting tokens from where the earlier run left off
+                self.tokens_in += int(self.prev_meta.get("tokens_in") or 0)
+                self.tokens_out += int(self.prev_meta.get("tokens_out") or 0)
+                self.cost += float(self.prev_meta.get("cost_usd") or 0)
             if n:
                 self.warnings.append(f"Carrying on from last time: {n:,} files were already sorted and are skipped.")
             self._bump()
+
+
+def previous_progress(source: Path, destination: Path, recursive: bool) -> dict:
+    """What an earlier (stopped or finished) run already sorted from this folder into this sorted folder.
+    Read only: nothing is copied, moved or deleted. Shown on the dashboard before Start is pressed."""
+    job = Job(source, destination, "claude", recursive)
+    prev = job._previous()
+    if not prev:
+        return {"exists": False}
+    now = {}
+    for p in list_files(source, recursive, destination):
+        try:
+            st = p.stat()
+            now[os.path.normcase(str(p))] = (st.st_size, st.st_mtime_ns)
+        except OSError:
+            pass
+    counts: dict[str, dict] = {}
+    labels: dict[str, str] = {}
+    done = dups = review = renamed = 0
+    for i, p in enumerate(prev):
+        cur = now.get(os.path.normcase(str(Path(p["src"]))))
+        if not cur:
+            continue  # no longer in the folder (or now outside the chosen subfolders)
+        if "bytes" in p and (p["bytes"], p.get("mtime_ns")) != cur:
+            continue  # changed since: it will be sorted again
+        dest = destination / p["dest"]
+        if not dest.is_file():
+            continue  # its copy was deleted: it will be sorted again
+        key = p["folder"]
+        labels[key] = SPECIAL.get(key) and {DUP: "Duplicates", REVIEW: "Needs review"}[key] or p.get("label") or key
+        c = counts.setdefault(key, {"count": 0, "bytes": 0, "recent": []})
+        c["count"] += 1
+        c["bytes"] += cur[0]
+        c["recent"].append({"id": f"p{i}", "name": dest.name, "reason": p.get("summary", ""), "path": str(dest)})
+        done += 1
+        dups += key == DUP
+        review += key == REVIEW
+        renamed += bool(p.get("renamed")) and key != DUP
+    if not done:
+        return {"exists": False}
+    order = [c["key"] for c in job.cats]
+    cards = lambda keys: [{"key": k, "name": labels[k], "count": counts[k]["count"], "bytes": counts[k]["bytes"],
+                           "recent": counts[k]["recent"][-RECENT_PER_CARD:]} for k in keys]
+    regular = [k for k in order if k in counts] + [k for k in counts if k not in order and k not in SPECIAL]
+    meta = job.prev_meta
+    return {
+        "exists": True, "total": len(now), "processed": done, "left": max(len(now) - done, 0),
+        "sorted": done - dups - review, "duplicates": dups, "review": review, "renamed": renamed,
+        "dup_bytes": counts.get(DUP, {}).get("bytes", 0), "folders": len(regular),
+        "tokens_in": int(meta.get("tokens_in") or 0), "tokens_out": int(meta.get("tokens_out") or 0),
+        "cost_usd": float(meta.get("cost_usd") or 0), "mode": meta.get("mode"), "model": meta.get("model"),
+        "saved": meta.get("saved"),
+        "categories": cards(regular),
+        "special": [{"key": k, "name": n, "count": counts.get(k, {}).get("count", 0),
+                     "bytes": counts.get(k, {}).get("bytes", 0), "recent": counts.get(k, {}).get("recent", [])[-RECENT_PER_CARD:]}
+                    for k, n in ((DUP, "Duplicates"), (REVIEW, "Needs review"))],
+    }
 
 
 def remove_copies(destination: Path) -> int:

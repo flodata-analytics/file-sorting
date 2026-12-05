@@ -20,7 +20,7 @@ from pydantic import BaseModel
 from . import claude_code, thumbs
 from .pdf_utils import SUPPORTED
 from .sorter import (BATCH, KEYWORD_CATEGORIES, WORKERS, Job, default_destination, load_categories, remove_copies,
-                     list_files, save_categories, scan, suggest)
+                     list_files, previous_progress, save_categories, scan, suggest)
 
 app = FastAPI(title="PDF Sorter")
 app.add_middleware(
@@ -60,6 +60,16 @@ def scan_folder(path: str, recursive: bool = False, destination: str | None = No
         return {"exists": False, "count": 0, "bytes": 0}
     dest = resolve_dest(src, destination)
     return {"exists": True, **scan(src, recursive, dest), "default_destination": str(default_destination(src))}
+
+
+@app.get("/api/progress")
+def progress(path: str, recursive: bool = False, destination: str | None = None):
+    """What an earlier run already sorted from this folder (read only), so the dashboard can show it
+    before Start is pressed. {"exists": False} when nothing was sorted yet."""
+    src = Path(clean(path)).expanduser()
+    if not clean(path) or not src.is_dir():
+        return {"exists": False}
+    return previous_progress(src, resolve_dest(src, destination), recursive)
 
 
 PREVIEW_MAX = 320  # pages on the globe
@@ -158,6 +168,7 @@ class JobRequest(BaseModel):
     limit: int = 0
     model: Literal["haiku", "sonnet", "opus"] | None = None  # None: the default (sonnet, or CLAUDE_MODEL)
     rename: bool = False  # give sorted copies with meaningless names a clear one (Claude mode only)
+    finish_with_keywords: bool = False  # after a plan limit: sort what is left with keywords, into Claude's folders
 
 
 @app.post("/api/jobs")
@@ -172,7 +183,8 @@ def start_job(req: JobRequest):
         if j.status in ("queued", "running"):
             raise HTTPException(409, "A sort is already running. Stop it first.")
     # a sorted folder from an earlier run is fine: the job carries on and skips what is already sorted
-    job = Job(src, dest, req.mode, req.recursive, max(req.limit, 0), req.model or claude_code.MODEL, req.rename)
+    job = Job(src, dest, req.mode, req.recursive, max(req.limit, 0), req.model or claude_code.MODEL, req.rename,
+              keywords_fallback=req.finish_with_keywords)
     JOBS[job.id] = job
     threading.Thread(target=job.run, daemon=True).start()
     return {"id": job.id}

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LayoutGroup, motion } from "motion/react";
-import { FolderOpen, Moon, Sun, Trash2 } from "lucide-react";
+import { AlertTriangle, FolderOpen, Hourglass, Moon, Sun, Trash2 } from "lucide-react";
 import ConfigPanel from "./components/ConfigPanel.jsx";
 import StatsRow from "./components/StatsRow.jsx";
 import CategoryCard from "./components/CategoryCard.jsx";
@@ -72,6 +72,17 @@ export default function App() {
     return () => { alive = false; clearTimeout(t0); clearInterval(iv); };
   }, [cfg.source, cfg.recursive, cfg.destination]);
 
+  // ---- what an earlier run already sorted from this folder (read from the sorted folder's progress file) ----
+  const [previous, setPrevious] = useState(null);
+  const jobDone = job ? TERMINAL.includes(job.status) : null;
+  useEffect(() => {
+    if (!cfg.source.trim() || !source?.exists) { setPrevious(null); return; }
+    let alive = true;
+    const q = new URLSearchParams({ path: cfg.source, recursive: cfg.recursive, destination: cfg.destination });
+    const t = setTimeout(() => api(`/progress?${q}`).then((r) => alive && setPrevious(r.exists ? r : null)).catch(() => {}), 400);
+    return () => { alive = false; clearTimeout(t); };
+  }, [cfg.source, cfg.recursive, cfg.destination, source?.exists, jobDone]);
+
   // ---- a sample of the folder's files, so the globe shows real pages before sorting ----
   const [previews, setPreviews] = useState([]);
   useEffect(() => {
@@ -98,7 +109,8 @@ export default function App() {
       }
       if (TERMINAL.includes(s.status)) {
         es.close();
-        if (s.status === "error" && s.error) notify(s.error);
+        if (s.status === "error" && s.stop) setStopped(s); // plan limit, signed out…: a pop-up that stays
+        else if (s.status === "error" && s.error) notify(s.error);
       }
     };
     es.onerror = () => {
@@ -137,6 +149,22 @@ export default function App() {
 
   const stop = () => job && api(`/jobs/${job.id}/cancel`, { method: "POST" });
 
+  // ---- a sort that stopped early (plan limit, signed out, Claude missing) ----
+  const [stopped, setStopped] = useState(null);
+  const finishWithKeywords = async () => {
+    setBusy(true);
+    try {
+      const { id } = await api("/jobs", { method: "POST", body: { ...cfg, finish_with_keywords: true } });
+      setStopped(null);
+      setJob(null);
+      follow(id);
+    } catch (e) {
+      notify(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const [askRemove, setAskRemove] = useState(false);
   const removeCopies = async () => {
     setBusy(true);
@@ -163,16 +191,22 @@ export default function App() {
     }
   };
 
-  const openDest = () => job && api("/open", { method: "POST", body: { path: job.destination } }).catch((e) => notify(e.message));
+  const norm = (p = "") => p.trim().replace(/[\\/]+/g, "/").replace(/\/$/, "").toLowerCase();
+  const samePath = (a, b) => norm(a) === norm(b);
+  // the sort shown: one running now (or just run on this folder), else what an earlier run saved for this folder
+  const live = job && (running || samePath(job.source, cfg.source)) ? job : null;
+  const view = live ?? (previous ? { ...previous, previous: true, status: "paused" } : null);
+  const destination = live?.destination || cfg.destination || source?.default_destination;
+  const openDest = () => destination && api("/open", { method: "POST", body: { path: destination } }).catch((e) => notify(e.message));
 
   // every folder gets a card from the start (empty ones dashed, like Duplicates), in the folder-list order
   const empty = (key, name) => ({ key, name, count: 0, bytes: 0, recent: [] });
-  const plan = job ? job.all_folders.map((f) => [f.key, f.name])
+  const plan = live ? live.all_folders.map((f) => [f.key, f.name])
     : (cfg.mode === "claude" ? categories : keywordFolders).map((c) => [c.key, c.label]);
-  const used = new Map((job?.categories ?? []).map((c) => [c.key, c]));
+  const used = new Map((view?.categories ?? []).map((c) => [c.key, c]));
   const regular = [...plan.map(([k, name]) => used.get(k) ?? empty(k, name)),
-                   ...(job?.categories ?? []).filter((c) => !plan.some(([k]) => k === c.key))];
-  const special = job?.special ?? [
+                   ...(view?.categories ?? []).filter((c) => !plan.some(([k]) => k === c.key))];
+  const special = view?.special ?? [
     { key: "_duplicates", name: "Duplicates", count: 0, bytes: 0, recent: [] },
     { key: "_review", name: "Needs review", count: 0, bytes: 0, recent: [] },
   ];
@@ -186,13 +220,13 @@ export default function App() {
         <h1 className="text-[22px] font-semibold tracking-tight">Sorting {folderName}</h1>
         {source?.exists && (
           <span className="num rounded-md border border-zinc-200 px-1.5 py-0.5 font-mono text-[11px] font-semibold dark:border-zinc-800">
-            {n(job?.total || source.count)}
+            {n(live?.total || source.count)}
           </span>
         )}
         <span className="max-w-[40ch] truncate font-mono text-[11.5px] text-zinc-500">{cfg.source}</span>
 
         <div className="ml-auto flex items-center gap-2">
-          {job && (
+          {live && (
             <span className="flex items-center gap-2 rounded-full border border-zinc-200 px-3 py-1 text-[12px] dark:border-zinc-800">
               <span className={`h-1.5 w-1.5 rounded-full bg-zinc-950 dark:bg-white ${running ? "animate-pulse" : ""}`} />
               {preparing ? `Reading files ${n(job.prepared)}/${n(job.total)}` : job.phase}
@@ -201,7 +235,15 @@ export default function App() {
               </span>
             </span>
           )}
-          {job && job.processed > 0 && (
+          {!live && previous && (
+            <span className="flex items-center gap-2 rounded-full border border-amber-300 bg-amber-50 px-3 py-1 text-[12px] text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300"
+              title={previous.saved ? `Progress saved ${previous.saved}` : undefined}>
+              <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+              {previous.left ? `Paused · ${n(previous.processed)} of ${n(previous.total)} done · ${n(previous.left)} left`
+                             : `All ${n(previous.total)} files already sorted`}
+            </span>
+          )}
+          {view && view.processed > 0 && (
             <button onClick={openDest}
               className="flex items-center gap-1.5 rounded-lg border border-zinc-200 px-3 py-1.5 text-[12px] font-medium hover:bg-zinc-50 dark:border-zinc-800 dark:hover:bg-zinc-900">
               <FolderOpen size={13} /> Open sorted folder
@@ -216,26 +258,27 @@ export default function App() {
 
       <ConfigPanel
         cfg={cfg} setCfg={setCfg} source={source} health={health} categories={categories}
-        running={running} busy={busy} canRemove={canRemove}
+        running={running} busy={busy} canRemove={canRemove || !!previous}
+        resumeLeft={!live && previous ? previous.left : null}
         onStart={start} onStop={stop} onRemove={() => setAskRemove(true)} onBrowse={browse}
         onEditFolders={() => setEditing(true)}
       />
 
-      <StatsRow source={source} job={job} onRenamed={() => setShowRenamed(true)} />
+      <StatsRow source={source} job={view} onRenamed={live ? () => setShowRenamed(true) : undefined} />
 
       <LayoutGroup>
         <div className="grid flex-1 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(360px,460px)_280px]">
           <section>
             <div className="mb-2 flex justify-between px-1">
-              <span className="label">Folders {job?.status === "done" && "· click one to see every file"}</span>
-              <span className="label num">{n(job?.sorted ?? 0)}</span>
+              <span className="label">Folders {live?.status === "done" && "· click one to see every file"}</span>
+              <span className="label num">{n(view?.sorted ?? 0)}</span>
             </div>
             {regular.length ? (
               <>
                 <div className="grid grid-cols-[repeat(auto-fill,minmax(210px,1fr))] items-start gap-3">
-                  {regular.map((c) => <CategoryCard key={c.key} cat={c} tone={c.count ? "default" : "special"} onOpen={setOpenFolder} flying={flying} jobId={job?.id} />)}
+                  {regular.map((c) => <CategoryCard key={c.key} cat={c} tone={c.count ? "default" : "special"} onOpen={live ? setOpenFolder : undefined} flying={flying} jobId={live?.id} />)}
                 </div>
-                {!job && (
+                {!view && (
                   <p className="mt-2.5 px-1 text-[11px] text-zinc-500">
                     {cfg.mode === "claude"
                       ? "Claude reads each file, picks one of these folders and writes a one-line summary."
@@ -256,15 +299,15 @@ export default function App() {
             )}
           </section>
 
-          <Globe job={job} idleCount={source?.exists ? (cfg.limit ? Math.min(cfg.limit, source.count) : source.count) : 0} previews={previews} setHidden={setFlying} pending={flying.size} />
+          <Globe job={live} idleCount={!source?.exists ? 0 : previous ? previous.left : (cfg.limit ? Math.min(cfg.limit, source.count) : source.count)} previews={previews} setHidden={setFlying} pending={flying.size} />
 
           <section>
             <div className="mb-2 flex justify-between px-1">
               <span className="label">Set aside</span>
-              <span className="label num">{n((job?.duplicates ?? 0) + (job?.review ?? 0))}</span>
+              <span className="label num">{n((view?.duplicates ?? 0) + (view?.review ?? 0))}</span>
             </div>
             <div className="flex flex-col gap-3">
-              {special.map((c) => <CategoryCard key={c.key} cat={c} tone="special" onOpen={setOpenFolder} flying={flying} jobId={job?.id} />)}
+              {special.map((c) => <CategoryCard key={c.key} cat={c} tone="special" onOpen={live ? setOpenFolder : undefined} flying={flying} jobId={live?.id} />)}
               <p className="px-1 text-[11px] leading-relaxed text-zinc-500">
                 <b>Duplicates</b>: identical files, or the same text saved again. The oldest copy is sorted normally.
                 <br />
@@ -289,12 +332,48 @@ export default function App() {
       )}
 
       <ConfirmDialog
+        open={!!stopped} warn icon={stopped?.stop?.kind === "limit" ? Hourglass : AlertTriangle} busy={busy}
+        title={{ limit: "Your Claude plan limit was reached", auth: "Claude needs you to sign in again",
+                 missing: "Claude Code is not installed" }[stopped?.stop?.kind] || "Sorting stopped"}
+        confirmLabel={busy ? "Starting…" : "Finish the rest with Keywords (free)"}
+        cancelLabel={stopped?.stop?.kind === "limit" ? "OK, I'll continue later" : "OK"}
+        onConfirm={stopped?.stop?.kind === "limit" ? finishWithKeywords : undefined}
+        onCancel={() => setStopped(null)}
+      >
+        {stopped && (() => {
+          const left = Math.max(stopped.total - stopped.processed, 0);
+          const kind = stopped.stop.kind;
+          return (
+            <>
+              {kind === "limit" && <>Sorting stopped safely. </>}
+              <b className="text-zinc-900 dark:text-zinc-100">{n(stopped.processed)} of {n(stopped.total)}</b> files are sorted and
+              stay in their folders; nothing is lost.
+              {kind === "limit" && stopped.stop.resets && (
+                <span className="mt-2.5 flex items-center gap-2 rounded-lg bg-amber-50 px-3 py-2 text-[12px] font-medium text-amber-800 dark:bg-amber-500/10 dark:text-amber-300">
+                  <Hourglass size={13} className="shrink-0" /> Your limit resets {/^\d/.test(stopped.stop.resets) ? "at " : ""}{stopped.stop.resets}
+                </span>
+              )}
+              <span className="mt-2.5 block">
+                {kind === "limit" && <>When it resets, press <b>Start sorting</b> again: it carries on with the {n(left)} files left and
+                  skips the ones already done. Or finish them now with free keywords (less accurate; Claude re-checks them next time).</>}
+                {kind === "auth" && <>Open a terminal, type <code className="rounded bg-zinc-100 px-1 font-mono dark:bg-zinc-900">claude</code>,
+                  sign in, then press <b>Start sorting</b> again: it carries on with the {n(left)} files left.</>}
+                {kind === "missing" && <>Install Claude Code (claude.com/claude-code), sign in once, then restart the sorter.
+                  Or switch the engine to <b>Keywords (free)</b>.</>}
+              </span>
+              <span className="mt-2 block truncate text-[11px] text-zinc-400" title={stopped.stop.message}>Claude said: {stopped.stop.message}</span>
+            </>
+          );
+        })()}
+      </ConfirmDialog>
+
+      <ConfirmDialog
         open={askRemove} danger icon={Trash2} busy={busy}
         title="Delete the sorted copies?"
         confirmLabel={busy ? "Deleting…" : "Delete copies"}
         onConfirm={removeCopies} onCancel={() => setAskRemove(false)}
       >
-        {job?.processed ? <>This removes the <b className="text-zinc-900 dark:text-zinc-100">{n(job.processed)} copies</b> made by the last sort</> : <>This removes the copies made by the last sort</>}
+        {view?.processed ? <>This removes the <b className="text-zinc-900 dark:text-zinc-100">{n(view.processed)} copies</b> made by the last sort</> : <>This removes the copies made by the last sort</>}
 {(job?.destination || cfg.destination || source?.default_destination) ? " from:" : "."}
         {(job?.destination || cfg.destination || source?.default_destination) && (
           <span title={job?.destination || cfg.destination || source?.default_destination}

@@ -25,7 +25,7 @@ export default function StatsRow({ source, job, onRenamed }) {
   const rate = job && job.elapsed > 0 ? (done / job.elapsed) * 60 : 0;
   const tokens = (job?.tokens_in ?? 0) + (job?.tokens_out ?? 0);
   const keywords = job?.mode === "keywords";
-  const renaming = !!job?.rename;
+  const renaming = !!job?.rename || job?.renamed > 0;
 
   return (
     <div className="relative overflow-hidden rounded-xl border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-950">
@@ -39,7 +39,9 @@ export default function StatsRow({ source, job, onRenamed }) {
           label="Sorted"
           value={n(done)}
           suffix={total ? `/${n(total)}` : null}
-          sub={job ? `${pct}% · ${rate ? `${Math.round(rate)} files/min` : "starting…"}` : "Not started"}
+          sub={!job ? "Not started"
+            : job.previous ? `${pct}% · paused, ${n(total - done)} left`
+            : `${pct}% · ${rate ? `${Math.round(rate)} files/min` : "starting…"}`}
         />
         <Stat
           label="Folders made"
@@ -60,7 +62,7 @@ export default function StatsRow({ source, job, onRenamed }) {
           <Stat
             label="Renamed"
             value={n(job.renamed ?? 0)}
-            sub={job.renamed ? "click to see old → new names" : "unclear names get a clear one"}
+            sub={job.previous ? "from the earlier run" : job.renamed ? "click to see old → new names" : "unclear names get a clear one"}
             onClick={onRenamed}
             title="See every file that got a new name"
           />
