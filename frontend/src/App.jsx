@@ -7,6 +7,7 @@ import CategoryCard from "./components/CategoryCard.jsx";
 import Globe from "./components/Globe.jsx";
 import FoldersModal from "./components/FoldersModal.jsx";
 import FolderModal from "./components/FolderModal.jsx";
+import RenamedModal from "./components/RenamedModal.jsx";
 import ConfirmDialog from "./components/ConfirmDialog.jsx";
 import { api, duration, n } from "./lib.js";
 
@@ -32,6 +33,7 @@ export default function App() {
   const [canRemove, setCanRemove] = useState(() => saved("canRemove", false));
   const [editing, setEditing] = useState(false);
   const [openFolder, setOpenFolder] = useState(null);
+  const [showRenamed, setShowRenamed] = useState(false);
   const [flying, setFlying] = useState(() => new Set());   // sorted files whose page is still flying to its card
   const esRef = useRef(null);
   const resumedRef = useRef(null);
@@ -219,7 +221,7 @@ export default function App() {
         onEditFolders={() => setEditing(true)}
       />
 
-      <StatsRow source={source} job={job} />
+      <StatsRow source={source} job={job} onRenamed={() => setShowRenamed(true)} />
 
       <LayoutGroup>
         <div className="grid flex-1 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(360px,460px)_280px]">
@@ -280,6 +282,7 @@ export default function App() {
           onSave={(c) => { setCategories(c); setEditing(false); notify(`Saved ${c.length} folders.`); }}
         />
       )}
+      {showRenamed && job && <RenamedModal job={job} notify={notify} onClose={() => setShowRenamed(false)} />}
       {openFolder && job && (
         <FolderModal job={job} folder={openFolder} notify={notify} onClose={() => setOpenFolder(null)}
           onChanged={() => api(`/jobs/${job.id}`).then(setJob).catch(() => {})} />

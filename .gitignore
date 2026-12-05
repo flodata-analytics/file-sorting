@@ -48,3 +48,6 @@ desktop.ini
 
 # messages from the background servers (start.bat)
 logs/
+
+
+backend/work/thumb/

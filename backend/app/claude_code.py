@@ -96,20 +96,30 @@ def _is_pdf(item: dict) -> bool:
 
 
 # Only used when "Rename unclear file names" is ticked. Claude names the sorted COPY; the original keeps its name.
+# Claude scores how well the CURRENT name fits the content; the sorter (not Claude) renames only below RENAME_BELOW.
+RENAME_BELOW = 60
 RENAME_RULES = (
-    "- new_name: only when the file name says nothing useful about the document (e.g. \"xyz\", \"scan001\", "
-    "\"document (3)\", \"IMG_2041\", \"New Doc 2024\", random letters or numbers), suggest a clear name in the "
-    "form \"Type - Who or what - Date\", e.g. \"Receipt - Airtel bill payment - 2026-03-12\" or "
-    "\"Resume - Rahul Sharma\". Use only facts you can see in the document; leave out any part you are not sure "
-    "of; dates as YYYY-MM-DD; no file extension; under 70 characters. If the current name is already meaningful, "
-    "or the document has no readable content, give an empty string.\n"
+    "\nFile names (each file's current name is in its name attribute):\n"
+    "- name_score: 0-100, how well the CURRENT file name tells someone what this document is, judged against "
+    "the content you read. Ignore the extension, underscores and capital letters.\n"
+    "  90-100: says the kind of document and who/what it is about (\"Airtel bill March 2026\", "
+    "\"Rahul_Sharma_Resume\", \"Invoice INV-2291 Acme\").\n"
+    "  60-89: mostly right but vague or partial (\"airtel_bill\", \"resume_final\", \"march invoice\").\n"
+    "  20-59: hardly helps, or is misleading: names the wrong kind of document or the wrong party "
+    "(\"invoice.pdf\" for a bank statement, \"new doc\", \"final_v2\", \"download\").\n"
+    "  0-19: says nothing (\"xyz\", \"scan001\", \"IMG_2041\", \"document (3)\", \"123456\", random letters).\n"
+    f"- new_name: when name_score is below {RENAME_BELOW}, a clear name in the form \"Type - Who or what - Date\", "
+    "e.g. \"Receipt - Airtel bill payment - 2026-03-12\", \"Resume - Rahul Sharma\", "
+    "\"Bank statement - HDFC - 2026-02\". Use only facts you can see in the document; leave out any part you are "
+    "not sure of; dates as YYYY-MM-DD (or YYYY-MM); no file extension; under 70 characters. "
+    f"When name_score is {RENAME_BELOW} or more, or the document has no readable content, give \"\".\n"
 )
 
 
 def classify_batch(items: list[dict], categories: list[dict], model: str = MODEL,
-                   rename: bool = False) -> tuple[dict[str, tuple[str, str, str]], int, int, float]:
+                   rename: bool = False) -> tuple[dict[str, tuple[str, str, str, int | None]], int, int, float]:
     """items: {id, name, pages, text, path}.
-    Returns ({id: (folder key, summary, new name or "")}, tin, tout, cost)."""
+    Returns ({id: (folder key, summary, suggested name or "", name score 0-100 or None)}, tin, tout, cost)."""
     keys = [c["key"] for c in categories]
     folders = "\n".join(f'- {c["key"]}: {c["label"]}. {c["rule"]}' for c in categories)
     scanned = any(not i["text"] and _is_pdf(i) for i in items)
@@ -134,8 +144,11 @@ def classify_batch(items: list[dict], categories: list[dict], model: str = MODEL
         "properties": {"files": {"type": "array", "items": {
             "type": "object",
             "properties": {"id": {"type": "string"}, "folder": {"type": "string", "enum": keys},
-                           "summary": {"type": "string"}, **({"new_name": {"type": "string"}} if rename else {})},
-            "required": ["id", "folder", "summary"] + (["new_name"] if rename else [])}}},
+                           "summary": {"type": "string"},
+                           # score first, so the name is judged before a new one is written
+                           **({"name_score": {"type": "integer", "minimum": 0, "maximum": 100},
+                               "new_name": {"type": "string"}} if rename else {})},
+            "required": ["id", "folder", "summary"] + (["name_score", "new_name"] if rename else [])}}},
         "required": ["files"],
     }
     dirs = tuple(sorted({str(Path(i["path"]).parent) for i in items if not i["text"] and _is_pdf(i)}))
@@ -143,8 +156,11 @@ def classify_batch(items: list[dict], categories: list[dict], model: str = MODEL
     answers = {}
     for f in out.get("files", []):
         if str(f.get("id")) and f.get("folder") in keys:
-            answers[str(f["id"])] = (f["folder"], str(f.get("summary", ""))[:160],
-                                     str(f.get("new_name") or "").strip() if rename else "")
+            score = f.get("name_score") if rename else None
+            score = max(0, min(100, int(score))) if isinstance(score, (int, float)) else None
+            # the sorter decides: a new name only when the current one scored below RENAME_BELOW
+            new = str(f.get("new_name") or "").strip() if score is not None and score < RENAME_BELOW else ""
+            answers[str(f["id"])] = (f["folder"], str(f.get("summary", ""))[:160], new, score)
     return answers, tin, tout, cost
 
 

@@ -55,6 +55,14 @@ export default function FolderModal({ job, folder, onClose, notify, onChanged })
               <div className="truncate font-mono text-[12px]" title={f.src}>
                 {f.name}
                 {f.original_name && <span className="font-sans text-[11px] text-zinc-400"> · renamed from {f.original_name}</span>}
+                {f.name_score != null && (
+                  <span title="How well the original file name described what is inside (100% = exactly). Below 60% it gets a new name."
+                    className={`ml-1.5 rounded px-1 font-sans text-[10.5px] font-semibold ${f.name_score >= 60
+                      ? "bg-green-50 text-green-700 dark:bg-green-500/10 dark:text-green-400"
+                      : "bg-red-50 text-red-700 dark:bg-red-500/10 dark:text-red-400"}`}>
+                    {f.original_name ? "old name match" : "name match"} {f.name_score}%
+                  </span>
+                )}
               </div>
               <div className="truncate text-[12px] text-zinc-500" title={f.summary}>
                 {f.summary || "–"}

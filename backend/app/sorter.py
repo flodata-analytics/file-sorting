@@ -148,8 +148,8 @@ def suggest(source: Path, recursive: bool, group_by: str, model: str = claude_co
 # ---------------------------------------------------------------- the job
 
 def shown(rec: dict) -> str:
-    """The name the sorted copy has: the new one if it was renamed."""
-    return rec.get("renamed") or rec["name"]
+    """The name the sorted copy really has (new name, plus " (1)" if that name was taken), else the original."""
+    return Path(rec["dest"]).name if rec.get("dest") else (rec.get("renamed") or rec["name"])
 
 
 class Job:
@@ -225,19 +225,33 @@ class Job:
     def folder_files(self, key: str) -> list[dict]:
         with self.lock:
             return [{**{k: f[k] for k in ("id", "summary", "bytes", "pages", "dest", "src", "note")},
-                     "name": shown(f), "original_name": f["name"] if f.get("renamed") else None}
+                     "name": shown(f), "original_name": f["name"] if f.get("renamed") else None,
+                     "name_score": f.get("name_score")}
                     for f in self.files.values() if f["folder"] == key]
 
+    def renamed_files(self) -> list[dict]:
+        """Every sorted copy that got a new name: old name, new name, how well the old one fitted, and its folder."""
+        with self.lock:
+            return [{"id": f["id"], "name": shown(f), "original_name": f["name"], "name_score": f.get("name_score"),
+                     "folder": self.labels.get(f["folder"], f["folder"]), "summary": f["summary"],
+                     "dest": f["dest"], "src": f["src"]}
+                    for f in self.files.values() if f.get("renamed") and f.get("dest") and f["folder"] != DUP]
+
     # ---------- placing ----------
-    def _place(self, fid: str, key: str, summary: str, note: str = "", new_name: str = ""):
+    def _place(self, fid: str, key: str, summary: str, note: str = "", new_name: str = "",
+               name_score: int | None = None, match_name: str = ""):
+        """match_name: for a duplicate, the new name its kept copy got, so the two are easy to match."""
         rec = self.files[fid]
-        renamed = safe_name(new_name, rec["name"]) if new_name and key not in SPECIAL else ""
+        if match_name:
+            renamed = safe_name(Path(match_name).stem, rec["name"])  # same name, but keeps its own extension
+        else:
+            renamed = safe_name(new_name, rec["name"]) if new_name and key not in SPECIAL else ""
         dest = unique_dest(self.folder_dir(key) / (renamed or rec["name"]))
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(rec["src"], dest)  # a copy: the original keeps its name and place
         with self.lock:
-            rec.update(folder=key, summary=summary, dest=str(dest), note=note, renamed=renamed)
-            if renamed:
+            rec.update(folder=key, summary=summary, dest=str(dest), note=note, renamed=renamed, name_score=name_score)
+            if renamed and key != DUP:  # duplicates follow their kept copy's name; not counted twice
                 self.renamed += 1
             c = self.counts.setdefault(key, {"count": 0, "bytes": 0, "recent": []})
             c["count"] += 1
@@ -419,7 +433,8 @@ class Job:
             self._bump()
         for rec, keep, kind in dupes:
             self._check()
-            self._place(rec["id"], DUP, f"{kind}: copy of {keep['name']}")
+            # if the kept copy was renamed, the duplicate gets the same name, so the pair is easy to match
+            self._place(rec["id"], DUP, f"{kind}: copy of {shown(keep)}", match_name=keep.get("renamed") or "")
 
     def _label_with_keywords(self, originals: list[dict]):
         with self.lock:
@@ -495,8 +510,8 @@ class Job:
                 if self.cancel_event.is_set():
                     return
                 if r["id"] in answers:
-                    key, summary, new_name = answers[r["id"]]
-                    self._place(r["id"], key, summary, new_name=new_name)
+                    key, summary, new_name, score = answers[r["id"]]
+                    self._place(r["id"], key, summary, new_name=new_name, name_score=score)
                 else:
                     self._place(r["id"], REVIEW, f"Claude could not label it ({why[:80]})")
                 time.sleep(gap)
@@ -527,10 +542,11 @@ class Job:
             tmp = self.destination / (LOG_NAME + ".tmp")
             with open(tmp, "w", newline="", encoding="utf-8-sig") as fh:
                 w = csv.writer(fh)
-                w.writerow(["file", "folder", "summary", "pages", "original_path", "renamed_from"])
+                w.writerow(["file", "folder", "summary", "pages", "original_path", "renamed_from", "name_score"])
                 for f in sorted(rows, key=lambda f: (self.labels.get(f["folder"], ""), shown(f).lower())):
                     w.writerow([os.path.relpath(f["dest"], self.destination), self.labels.get(f["folder"], f["folder"]),
-                                f["summary"], f["pages"], f["src"], f["name"] if f.get("renamed") else ""])
+                                f["summary"], f["pages"], f["src"], f["name"] if f.get("renamed") else "",
+                                "" if f.get("name_score") is None else f["name_score"]])
             tmp.replace(self.destination / LOG_NAME)
             progress = {
                 "about": "Progress of the file sorter, so a stopped run can carry on. Safe to delete: the next run "
@@ -540,7 +556,8 @@ class Job:
                            "sha": f.get("sha"), "text_hash": f.get("text_hash"),
                            "folder": f["folder"], "label": self.labels.get(f["folder"], f["folder"]),
                            "dest": os.path.relpath(f["dest"], self.destination), "summary": f["summary"],
-                           "pages": f["pages"], "note": f["note"], "renamed": f.get("renamed", "")} for f in rows],
+                           "pages": f["pages"], "note": f["note"], "renamed": f.get("renamed", ""),
+                           "name_score": f.get("name_score")} for f in rows],
             }
             tmp = self.destination / (PROGRESS_NAME + ".tmp")
             tmp.write_text(json.dumps(progress, ensure_ascii=False), encoding="utf-8")
@@ -599,8 +616,8 @@ class Job:
                     self.extra_folders.append(key)
                 rec.update(folder=key, summary=p.get("summary", ""), dest=str(dest), pages=p.get("pages", 0),
                            note=p.get("note", ""), sha=p.get("sha"), text_hash=p.get("text_hash"), done=True,
-                           renamed=p.get("renamed", ""))
-                if rec["renamed"]:
+                           renamed=p.get("renamed", ""), name_score=p.get("name_score"))
+                if rec["renamed"] and key != DUP:
                     self.renamed += 1
                 c = self.counts.setdefault(key, {"count": 0, "bytes": 0, "recent": []})
                 c["count"] += 1

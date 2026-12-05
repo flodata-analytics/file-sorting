@@ -225,6 +225,12 @@ def folder_files(job_id: str, key: str):
     return get_job(job_id).folder_files(key)
 
 
+@app.get("/api/jobs/{job_id}/renamed")
+def renamed_files(job_id: str):
+    """The sorted copies that got a new name (old name -> new name)."""
+    return get_job(job_id).renamed_files()
+
+
 @app.get("/api/jobs/{job_id}/files")
 def job_files(job_id: str):
     """Every file in the sort as [id, path], so the globe can show the pages it already loaded."""
