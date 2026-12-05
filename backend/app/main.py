@@ -18,8 +18,9 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
 from . import claude_code, thumbs
-from .sorter import (BATCH, WORKERS, Job, default_destination, load_categories, remove_copies,
-                     list_pdfs, save_categories, scan, suggest)
+from .pdf_utils import SUPPORTED
+from .sorter import (BATCH, KEYWORD_CATEGORIES, WORKERS, Job, default_destination, load_categories, remove_copies,
+                     list_files, save_categories, scan, suggest)
 
 app = FastAPI(title="PDF Sorter")
 app.add_middleware(
@@ -47,7 +48,8 @@ def resolve_dest(source: Path, destination: str | None) -> Path:
 def health():
     if "v" not in _CLAUDE_VERSION:
         _CLAUDE_VERSION["v"] = claude_code.version()
-    return {"ok": True, "claude_code": _CLAUDE_VERSION["v"], "model": claude_code.MODEL,
+    return {"ok": True, "claude_code": _CLAUDE_VERSION["v"], "model": claude_code.MODEL if claude_code.MODEL in claude_code.MODELS else "sonnet",
+            "models": list(claude_code.MODELS),
             "batch": BATCH, "workers": WORKERS}
 
 
@@ -65,18 +67,18 @@ PREVIEW_MAX = 320  # pages on the globe
 
 @app.get("/api/previews")
 def previews(path: str, recursive: bool = False, destination: str | None = None):
-    """A random (but stable) sample of the folder's PDFs, for the globe before sorting starts."""
+    """A random (but stable) sample of the folder's files, for the globe before sorting starts."""
     src = Path(clean(path)).expanduser()
     if not clean(path) or not src.is_dir():
         return {"files": []}
-    files = [str(p) for p in list_pdfs(src, recursive, resolve_dest(src, destination))]
+    files = [str(p) for p in list_files(src, recursive, resolve_dest(src, destination))]
     random.Random(0).shuffle(files)
     return {"files": files[:PREVIEW_MAX]}
 
 
 def thumb_response(p: Path):
-    if p.suffix.lower() != ".pdf" or not p.is_file():
-        raise HTTPException(404, "Not a PDF")
+    if p.suffix.lower() not in SUPPORTED or not p.is_file():
+        raise HTTPException(404, "Not a supported file")
     out = thumbs.thumb(p)
     if not out:
         raise HTTPException(404, "No preview")
@@ -85,13 +87,19 @@ def thumb_response(p: Path):
 
 @app.get("/api/thumb")
 def thumb(path: str):
-    """First-page preview of one PDF (read only)."""
+    """First-page preview of one file (read only); Word and Excel files get a badge."""
     return thumb_response(Path(clean(path)).expanduser())
 
 
 @app.get("/api/categories")
 def get_categories():
     return load_categories()
+
+
+@app.get("/api/categories/keywords")
+def keyword_categories():
+    """The fixed folders of Keywords mode, so the dashboard can show them before sorting starts."""
+    return KEYWORD_CATEGORIES + [{"key": "other", "label": "Other", "rule": ""}]
 
 
 @app.get("/api/categories/default")
@@ -112,6 +120,7 @@ class SuggestRequest(BaseModel):
     source: str
     group_by: Literal["type", "client"] = "type"
     recursive: bool = False
+    model: Literal["haiku", "sonnet", "opus"] | None = None
 
 
 @app.post("/api/suggest")
@@ -120,7 +129,7 @@ def suggest_folders(req: SuggestRequest):
     if not src.is_dir():
         raise HTTPException(400, f"Source folder not found: {src}")
     try:
-        return suggest(src, req.recursive, req.group_by)
+        return suggest(src, req.recursive, req.group_by, req.model or claude_code.MODEL)
     except (ValueError, claude_code.ClaudeCodeError) as e:
         raise HTTPException(400, str(e))
 
@@ -147,6 +156,8 @@ class JobRequest(BaseModel):
     mode: Literal["claude", "keywords"] = "claude"
     recursive: bool = False
     limit: int = 0
+    model: Literal["haiku", "sonnet", "opus"] | None = None  # None: the default (sonnet, or CLAUDE_MODEL)
+    rename: bool = False  # give sorted copies with meaningless names a clear one (Claude mode only)
 
 
 @app.post("/api/jobs")
@@ -160,9 +171,8 @@ def start_job(req: JobRequest):
     for j in JOBS.values():
         if j.status in ("queued", "running"):
             raise HTTPException(409, "A sort is already running. Stop it first.")
-    if (dest / "sorted.csv").exists():
-        raise HTTPException(409, f"{dest} already holds a sort. Remove those copies first, or choose another destination.")
-    job = Job(src, dest, req.mode, req.recursive, max(req.limit, 0))
+    # a sorted folder from an earlier run is fine: the job carries on and skips what is already sorted
+    job = Job(src, dest, req.mode, req.recursive, max(req.limit, 0), req.model or claude_code.MODEL, req.rename)
     JOBS[job.id] = job
     threading.Thread(target=job.run, daemon=True).start()
     return {"id": job.id}

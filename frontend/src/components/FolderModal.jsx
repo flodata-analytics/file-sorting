@@ -25,7 +25,7 @@ export default function FolderModal({ job, folder, onClose, notify, onChanged })
   const open = (path) => api("/open", { method: "POST", body: { path } }).catch((e) => notify(e.message));
 
   const shown = (files ?? []).filter((f) =>
-    !q || `${f.name} ${f.summary}`.toLowerCase().includes(q.toLowerCase()));
+    !q || `${f.name} ${f.original_name || ""} ${f.summary}`.toLowerCase().includes(q.toLowerCase()));
   const dir = files?.[0]?.dest?.replace(/[\\/][^\\/]+$/, "");
 
   return (
@@ -52,14 +52,17 @@ export default function FolderModal({ job, folder, onClose, notify, onChanged })
           <li key={f.id} className="flex items-center gap-3 py-2.5">
             <FileText size={16} className="shrink-0 text-zinc-400" />
             <div className="min-w-0 flex-1">
-              <div className="truncate font-mono text-[12px]" title={f.src}>{f.name}</div>
+              <div className="truncate font-mono text-[12px]" title={f.src}>
+                {f.name}
+                {f.original_name && <span className="font-sans text-[11px] text-zinc-400"> · renamed from {f.original_name}</span>}
+              </div>
               <div className="truncate text-[12px] text-zinc-500" title={f.summary}>
                 {f.summary || "–"}
                 <span className="text-zinc-400"> · {f.pages ? `${f.pages} ${f.pages === 1 ? "page" : "pages"} · ` : ""}{bytes(f.bytes)}</span>
                 {f.note && <span className="text-zinc-400"> · {f.note}</span>}
               </div>
             </div>
-            <button onClick={() => open(f.dest)} title="Open the PDF"
+            <button onClick={() => open(f.dest)} title="Open the file"
               className="grid h-7 w-7 place-items-center rounded-md text-zinc-500 hover:bg-zinc-100 hover:text-zinc-950 dark:hover:bg-zinc-900 dark:hover:text-white">
               <ExternalLink size={13} />
             </button>

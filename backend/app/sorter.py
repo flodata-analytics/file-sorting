@@ -16,11 +16,14 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from . import claude_code, classify_keywords
-from .pdf_utils import read_pdf, sha256, squash
+from .pdf_utils import SUPPORTED, read_file, sha256, squash
 
 ROOT = Path(__file__).resolve().parent.parent
 CATEGORIES_FILE = ROOT / "categories.json"
 LOG_NAME = "sorted.csv"
+# Progress, saved as it goes in the SORTED folder (never in the original one), so a stopped run can carry on.
+PROGRESS_NAME = "sorter-progress.json"
+SAVE_EVERY = 3.0  # seconds between progress saves while sorting
 RECENT_PER_CARD = 24
 BATCH = int(os.environ.get("SORTER_BATCH", 25))
 WORKERS = int(os.environ.get("CLAUDE_WORKERS", 4))
@@ -71,12 +74,12 @@ def default_destination(source: Path) -> Path:
     return source.parent / f"{source.name} (sorted)"
 
 
-def list_pdfs(source: Path, recursive: bool = False, exclude: Path | None = None) -> list[Path]:
+def list_files(source: Path, recursive: bool = False, exclude: Path | None = None) -> list[Path]:
     items = source.rglob("*") if recursive else source.iterdir()
     out = []
     for p in items:
         try:
-            if not (p.is_file() and p.suffix.lower() == ".pdf"):
+            if not (p.is_file() and p.suffix.lower() in SUPPORTED):
                 continue
         except OSError:
             continue
@@ -87,7 +90,7 @@ def list_pdfs(source: Path, recursive: bool = False, exclude: Path | None = None
 
 
 def scan(source: Path, recursive: bool, exclude: Path | None) -> dict:
-    files = list_pdfs(source, recursive, exclude)
+    files = list_files(source, recursive, exclude)
     total = 0
     for p in files:
         try:
@@ -95,6 +98,22 @@ def scan(source: Path, recursive: bool, exclude: Path | None) -> dict:
         except OSError:
             pass
     return {"count": len(files), "bytes": total}
+
+
+_RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
+
+
+def safe_name(suggested: str, original: str) -> str:
+    """Claude's suggested name made safe for Windows, with the original extension. '' means keep the original."""
+    ext = Path(original).suffix
+    stem = suggested.strip()
+    if stem.lower().endswith(ext.lower()):
+        stem = stem[: -len(ext)]
+    stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", stem)   # characters Windows does not allow
+    stem = re.sub(r"\s+", " ", stem).strip(" .")[:80].strip(" .")
+    if not stem or stem.lower() in _RESERVED or stem.lower() == Path(original).stem.lower():
+        return ""
+    return stem + ext
 
 
 def unique_dest(dest: Path) -> Path:
@@ -108,17 +127,17 @@ def unique_dest(dest: Path) -> Path:
         i += 1
 
 
-def suggest(source: Path, recursive: bool, group_by: str) -> dict:
+def suggest(source: Path, recursive: bool, group_by: str, model: str = claude_code.MODEL) -> dict:
     """Ask Claude to propose folders from a random sample of up to 60 files."""
-    files = list_pdfs(source, recursive, default_destination(source))
+    files = list_files(source, recursive, default_destination(source))
     sample = random.Random(7).sample(files, min(60, len(files)))
     items = []
     for i, p in enumerate(sample):
-        text, pages = read_pdf(p, max_pages=1)
+        text, pages = read_file(p, max_pages=1)
         items.append({"id": str(i), "name": p.name, "pages": pages, "text": squash(text), "path": str(p)})
     if not any(i["text"] for i in items):
         raise ValueError("None of the sampled files has readable text, so there is nothing to suggest from.")
-    folders, tin, tout, cost = claude_code.suggest_folders(items, group_by)
+    folders, tin, tout, cost = claude_code.suggest_folders(items, group_by, model)
     folders = clean_categories(folders)
     if folders[-1]["key"] != "other":
         folders = [f for f in folders if f["key"] != "other"] + [
@@ -128,11 +147,19 @@ def suggest(source: Path, recursive: bool, group_by: str) -> dict:
 
 # ---------------------------------------------------------------- the job
 
+def shown(rec: dict) -> str:
+    """The name the sorted copy has: the new one if it was renamed."""
+    return rec.get("renamed") or rec["name"]
+
+
 class Job:
-    def __init__(self, source: Path, destination: Path, mode: str, recursive: bool, limit: int = 0):
+    def __init__(self, source: Path, destination: Path, mode: str, recursive: bool, limit: int = 0,
+                 model: str = claude_code.MODEL, rename: bool = False):
         self.id = uuid.uuid4().hex[:10]
         self.source, self.destination = source, destination
-        self.mode, self.recursive, self.limit = mode, recursive, limit
+        self.mode, self.recursive, self.limit, self.model = mode, recursive, limit, model
+        self.rename = rename and mode == "claude"  # rename unclear names of the sorted copies (Claude mode only)
+        self.renamed = 0
         self.cats = load_categories() if mode == "claude" else KEYWORD_CATEGORIES + [
             {"key": "other", "label": "Other", "rule": ""}]
         self.labels = {c["key"]: c["label"] for c in self.cats} | {DUP: "Duplicates", REVIEW: "Needs review"}
@@ -151,6 +178,10 @@ class Job:
         self.counts: dict[str, dict] = {}          # folder key -> {"count", "bytes", "recent": [ids]}
         self.in_flight: dict[str, dict] = {}
         self.warnings: list[str] = []
+        self.extra_folders: list[str] = []         # folders from an earlier run that are not in today's list
+        self.resumed = 0
+        self.save_lock = threading.Lock()
+        self.last_save = 0.0
         self.started = time.time()
         self.finished: float | None = None
 
@@ -164,19 +195,19 @@ class Job:
     def _card(self, key: str) -> dict:
         c = self.counts.get(key, {"count": 0, "bytes": 0, "recent": []})
         return {"key": key, "name": self.labels.get(key, key), "count": c["count"], "bytes": c["bytes"],
-                "recent": [{"id": i, "name": self.files[i]["name"], "reason": self.files[i]["summary"]}
+                "recent": [{"id": i, "name": shown(self.files[i]), "reason": self.files[i]["summary"]}
                            for i in c["recent"][-RECENT_PER_CARD:]]}
 
     def snapshot(self) -> dict:
         with self.lock:
             elapsed = (self.finished or time.time()) - self.started
-            order = [c["key"] for c in self.cats]
+            order = [c["key"] for c in self.cats] + self.extra_folders
             regular = [self._card(k) for k in order if k in self.counts]
             return {
                 "id": self.id, "version": self.version,
                 "status": self.status, "phase": self.phase, "error": self.error, "warnings": self.warnings[-3:],
                 "source": str(self.source), "destination": str(self.destination),
-                "mode": self.mode, "model": claude_code.MODEL if self.mode == "claude" else None,
+                "mode": self.mode, "model": self.model if self.mode == "claude" else None,
                 "total": self.total, "total_bytes": self.total_bytes, "prepared": self.prepared,
                 "batches_total": self.batches_total, "batches_done": self.batches_done,
                 "processed": self.processed, "sorted": self.processed - self.duplicates - self.review,
@@ -188,21 +219,26 @@ class Job:
                 "all_folders": [{"key": c["key"], "name": c["label"]} for c in self.cats],
                 "in_flight": list(self.in_flight.values())[:40],
                 "in_flight_count": len(self.in_flight),
+                "resumed": self.resumed, "rename": self.rename, "renamed": self.renamed,
             }
 
     def folder_files(self, key: str) -> list[dict]:
         with self.lock:
-            return [{k: f[k] for k in ("id", "name", "summary", "bytes", "pages", "dest", "src", "note")}
+            return [{**{k: f[k] for k in ("id", "summary", "bytes", "pages", "dest", "src", "note")},
+                     "name": shown(f), "original_name": f["name"] if f.get("renamed") else None}
                     for f in self.files.values() if f["folder"] == key]
 
     # ---------- placing ----------
-    def _place(self, fid: str, key: str, summary: str, note: str = ""):
+    def _place(self, fid: str, key: str, summary: str, note: str = "", new_name: str = ""):
         rec = self.files[fid]
-        dest = unique_dest(self.folder_dir(key) / rec["name"])
+        renamed = safe_name(new_name, rec["name"]) if new_name and key not in SPECIAL else ""
+        dest = unique_dest(self.folder_dir(key) / (renamed or rec["name"]))
         dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(rec["src"], dest)
+        shutil.copy2(rec["src"], dest)  # a copy: the original keeps its name and place
         with self.lock:
-            rec.update(folder=key, summary=summary, dest=str(dest), note=note)
+            rec.update(folder=key, summary=summary, dest=str(dest), note=note, renamed=renamed)
+            if renamed:
+                self.renamed += 1
             c = self.counts.setdefault(key, {"count": 0, "bytes": 0, "recent": []})
             c["count"] += 1
             c["bytes"] += rec["bytes"]
@@ -216,6 +252,8 @@ class Job:
             elif key == REVIEW:
                 self.review += 1
             self._bump()
+        if time.time() - self.last_save > SAVE_EVERY:
+            self._write_log(wait=False)
 
     def move(self, fid: str, to: str) -> dict:
         """Fix a mistake: move one sorted copy into another folder."""
@@ -229,7 +267,7 @@ class Job:
             if old == to:
                 return rec
             src = Path(rec["dest"])
-            dest = unique_dest(self.folder_dir(to) / rec["name"])
+            dest = unique_dest(self.folder_dir(to) / Path(rec["dest"]).name)
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(src), str(dest))
             if src.parent.exists() and not any(src.parent.iterdir()):
@@ -285,30 +323,40 @@ class Job:
 
     def _run(self):
         with self.lock:
-            self.status, self.phase = "running", "Finding PDFs"
+            self.status, self.phase = "running", "Finding files"
             self._bump()
         if self.mode == "claude" and not claude_code.find_claude():
             self.error = "Claude Code was not found on this computer. Install it and sign in, or use Keywords mode."
             raise InterruptedError
-        paths = list_pdfs(self.source, self.recursive, self.destination)
+        paths = list_files(self.source, self.recursive, self.destination)
         if self.limit and self.limit < len(paths):
             paths = sorted(random.Random(0).sample(paths, self.limit), key=lambda p: str(p).lower())
         for i, p in enumerate(paths):
             try:
-                size = p.stat().st_size
+                st = p.stat()
+                size, mtime = st.st_size, st.st_mtime_ns
             except OSError:
-                size = 0
-            self.files[f"f{i}"] = {"id": f"f{i}", "name": p.name, "src": str(p), "bytes": size, "pages": 0,
-                                   "folder": None, "summary": "", "dest": None, "note": "", "text": ""}
+                size, mtime = 0, 0
+            self.files[f"f{i}"] = {"id": f"f{i}", "name": p.name, "src": str(p), "bytes": size, "mtime_ns": mtime,
+                                   "pages": 0, "folder": None, "summary": "", "dest": None, "note": "", "text": "",
+                                   "done": False}
+        self._restore_previous()
         with self.lock:
             self.total, self.total_bytes = len(paths), sum(f["bytes"] for f in self.files.values())
-            self.phase = "Reading PDFs and checking for duplicates"
+            self.phase = "Reading files and checking for duplicates"
             self._bump()
 
         # 1. read text + fingerprints (parallel, local only)
         def prep(rec):
             self._check()
-            text, pages = read_pdf(Path(rec["src"]))
+            if rec["done"]:
+                if not rec.get("sha"):
+                    try:
+                        rec["sha"] = sha256(Path(rec["src"]))
+                    except OSError:
+                        rec["sha"] = "unreadable:" + rec["id"]
+                return rec, rec["text"], rec["pages"], rec["sha"], rec.get("text_hash")
+            text, pages = read_file(Path(rec["src"]))
             text = squash(text)
             try:
                 h = sha256(Path(rec["src"]))
@@ -318,10 +366,16 @@ class Job:
             return rec, text, pages, h, th
 
         by_hash: dict[str, list[dict]] = {}
+        with self.lock:
+            self.prepared = self.resumed  # those are not read again
+            self._bump()
         with ThreadPoolExecutor(8) as pool:
-            for rec, text, pages, h, th in pool.map(prep, list(self.files.values())):
+            todo = [r for r in self.files.values() if not r["done"]] + [r for r in self.files.values() if r["done"]]
+            for rec, text, pages, h, th in pool.map(prep, todo):
                 rec.update(text=text, pages=pages, sha=h, text_hash=th)
                 by_hash.setdefault(h, []).append(rec)
+                if rec["done"]:
+                    continue
                 with self.lock:
                     self.prepared += 1
                     if self.prepared % 10 == 0 or self.prepared == self.total:
@@ -329,10 +383,11 @@ class Job:
 
         # 2. duplicates: identical bytes, or identical text (re-saved copies). Keep the oldest, then shortest name.
         def age(rec):
+            # a file already sorted on an earlier run stays the kept copy, so nothing done gets redone
             try:
-                return (os.path.getmtime(rec["src"]), len(rec["name"]), rec["name"].lower())
+                return (not rec["done"], os.path.getmtime(rec["src"]), len(rec["name"]), rec["name"].lower())
             except OSError:
-                return (float("inf"), len(rec["name"]), rec["name"].lower())
+                return (not rec["done"], float("inf"), len(rec["name"]), rec["name"].lower())
 
         keepers, dupes = [], []
         for group in by_hash.values():
@@ -349,7 +404,8 @@ class Job:
                 keep, *rest = sorted(group, key=age)
                 originals.append(keep)
                 dupes += [(r, keep, "same text, different file") for r in rest]
-        originals.sort(key=lambda r: r["name"].lower())
+        originals = sorted((r for r in originals if not r["done"]), key=lambda r: r["name"].lower())
+        dupes = [d for d in dupes if not d[0]["done"]]
 
         # 3. label
         if self.mode == "claude":
@@ -389,7 +445,7 @@ class Job:
         batches = [originals[i:i + BATCH] for i in range(0, len(originals), BATCH)]
         with self.lock:
             self.batches_total = len(batches)
-            self.phase = f"Claude is reading ({claude_code.MODEL}, {WORKERS} at a time)"
+            self.phase = f"Claude is reading ({self.model.capitalize()}, {WORKERS} at a time)"
             self._bump()
         fatal = []
 
@@ -409,7 +465,7 @@ class Job:
                 if attempt:
                     time.sleep(10 * attempt)
                 try:
-                    got, tin, tout, cost = claude_code.classify_batch(items, self.cats)
+                    got, tin, tout, cost = claude_code.classify_batch(items, self.cats, self.model, self.rename)
                 except claude_code.NotInstalled as e:
                     fatal.append(str(e))
                     self.cancel_event.set()
@@ -439,8 +495,8 @@ class Job:
                 if self.cancel_event.is_set():
                     return
                 if r["id"] in answers:
-                    key, summary = answers[r["id"]]
-                    self._place(r["id"], key, summary)
+                    key, summary, new_name = answers[r["id"]]
+                    self._place(r["id"], key, summary, new_name=new_name)
                 else:
                     self._place(r["id"], REVIEW, f"Claude could not label it ({why[:80]})")
                 time.sleep(gap)
@@ -456,18 +512,112 @@ class Job:
             raise InterruptedError
         self._check()
 
-    # ---------- log ----------
-    def _write_log(self):
-        rows = [f for f in self.files.values() if f.get("dest")]
-        if not rows:
+    # ---------- log + progress ----------
+    def _write_log(self, wait: bool = True):
+        """Writes sorted.csv (for people) and sorter-progress.json (to carry on later), both in the sorted folder."""
+        if not self.save_lock.acquire(blocking=wait):
+            return  # another thread is saving right now; the next save catches up
+        try:
+            self.last_save = time.time()
+            with self.lock:
+                rows = [dict(f) for f in self.files.values() if f.get("dest")]
+            if not rows:
+                return
+            self.destination.mkdir(parents=True, exist_ok=True)
+            tmp = self.destination / (LOG_NAME + ".tmp")
+            with open(tmp, "w", newline="", encoding="utf-8-sig") as fh:
+                w = csv.writer(fh)
+                w.writerow(["file", "folder", "summary", "pages", "original_path", "renamed_from"])
+                for f in sorted(rows, key=lambda f: (self.labels.get(f["folder"], ""), shown(f).lower())):
+                    w.writerow([os.path.relpath(f["dest"], self.destination), self.labels.get(f["folder"], f["folder"]),
+                                f["summary"], f["pages"], f["src"], f["name"] if f.get("renamed") else ""])
+            tmp.replace(self.destination / LOG_NAME)
+            progress = {
+                "about": "Progress of the file sorter, so a stopped run can carry on. Safe to delete: the next run "
+                         "then starts from the beginning.",
+                "version": 1, "source": str(self.source), "saved": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "files": [{"src": f["src"], "bytes": f["bytes"], "mtime_ns": f.get("mtime_ns", 0),
+                           "sha": f.get("sha"), "text_hash": f.get("text_hash"),
+                           "folder": f["folder"], "label": self.labels.get(f["folder"], f["folder"]),
+                           "dest": os.path.relpath(f["dest"], self.destination), "summary": f["summary"],
+                           "pages": f["pages"], "note": f["note"], "renamed": f.get("renamed", "")} for f in rows],
+            }
+            tmp = self.destination / (PROGRESS_NAME + ".tmp")
+            tmp.write_text(json.dumps(progress, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(self.destination / PROGRESS_NAME)
+        except OSError as e:
+            with self.lock:
+                if not any("progress" in w for w in self.warnings):
+                    self.warnings.append(f"Could not save progress: {e}")
+        finally:
+            self.save_lock.release()
+
+    def _previous(self) -> list[dict]:
+        """What an earlier run into this sorted folder already did: from sorter-progress.json, or else sorted.csv."""
+        prog, log = self.destination / PROGRESS_NAME, self.destination / LOG_NAME
+        try:
+            if prog.exists():
+                data = json.loads(prog.read_text(encoding="utf-8"))
+                return data.get("files", [])
+            if log.exists():  # sorted by an older version: no fingerprints, so trust it if the copy is still there
+                by_label = {v: k for k, v in self.labels.items()}
+                with open(log, encoding="utf-8-sig") as f:
+                    return [{"src": r["original_path"], "dest": r["file"], "summary": r["summary"],
+                             "pages": int(r["pages"] or 0), "label": r["folder"],
+                             "folder": by_label.get(r["folder"]) or re.sub(r"[^a-z0-9_]", "", r["folder"].lower().replace(" ", "_")),
+                             "note": ""} for r in csv.DictReader(f)]
+        except (OSError, ValueError, KeyError) as e:
+            self.warnings.append(f"Could not read the earlier progress, so starting from the beginning ({e})")
+        return []
+
+    def _restore_previous(self):
+        """Mark files already sorted on an earlier run as done, so they are not read or sent to Claude again."""
+        prev = {os.path.normcase(str(Path(p["src"]))): p for p in self._previous()}
+        if not prev:
             return
-        self.destination.mkdir(parents=True, exist_ok=True)
-        with open(self.destination / LOG_NAME, "w", newline="", encoding="utf-8-sig") as fh:
-            w = csv.writer(fh)
-            w.writerow(["file", "folder", "summary", "pages", "original_path"])
-            for f in sorted(rows, key=lambda f: (self.labels.get(f["folder"], ""), f["name"].lower())):
-                w.writerow([os.path.relpath(f["dest"], self.destination), self.labels.get(f["folder"], f["folder"]),
-                            f["summary"], f["pages"], f["src"]])
+        n = 0
+        with self.lock:
+            for rec in self.files.values():
+                p = prev.get(os.path.normcase(rec["src"]))
+                if not p:
+                    continue
+                dest = self.destination / p["dest"]
+                if "bytes" in p and (p["bytes"] != rec["bytes"] or p.get("mtime_ns") != rec["mtime_ns"]):
+                    # the file changed since: drop its old sorted COPY (never the original) and sort it again
+                    try:
+                        if (self.destination.resolve() in dest.resolve().parents
+                                and dest.resolve() != Path(rec["src"]).resolve() and dest.is_file()):
+                            dest.unlink()
+                    except OSError:
+                        pass
+                    continue
+                if not dest.is_file():
+                    continue  # its sorted copy was deleted: sort it again
+                key = p["folder"]
+                if key not in self.labels:
+                    self.labels[key] = p.get("label") or key
+                    self.extra_folders.append(key)
+                rec.update(folder=key, summary=p.get("summary", ""), dest=str(dest), pages=p.get("pages", 0),
+                           note=p.get("note", ""), sha=p.get("sha"), text_hash=p.get("text_hash"), done=True,
+                           renamed=p.get("renamed", ""))
+                if rec["renamed"]:
+                    self.renamed += 1
+                c = self.counts.setdefault(key, {"count": 0, "bytes": 0, "recent": []})
+                c["count"] += 1
+                c["bytes"] += rec["bytes"]
+                c["recent"].append(rec["id"])
+                del c["recent"][:-RECENT_PER_CARD]
+                self.processed += 1
+                if key == DUP:
+                    self.duplicates += 1
+                    self.dup_bytes += rec["bytes"]
+                elif key == REVIEW:
+                    self.review += 1
+                n += 1
+            self.resumed = n
+            if n:
+                self.warnings.append(f"Carrying on from last time: {n:,} files were already sorted and are skipped.")
+            self._bump()
 
 
 def remove_copies(destination: Path) -> int:
@@ -485,6 +635,7 @@ def remove_copies(destination: Path) -> int:
             p.unlink()
             removed += 1
     log.unlink()
+    (destination / PROGRESS_NAME).unlink(missing_ok=True)  # so the next run starts from the beginning
     for d, _, _ in sorted(os.walk(destination), key=lambda t: len(t[0]), reverse=True):
         if not os.listdir(d):
             os.rmdir(d)
