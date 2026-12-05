@@ -22,10 +22,10 @@ body { @apply bg-white text-zinc-950 antialiased dark:bg-black dark:text-zinc-50
 /* globe and flying pages: a tiny PDF page drawn with backgrounds (one element each, cheap to move) */
 .gtile {
   position: absolute; left: 0; top: 0; width: 18px; height: 24px;
-  border: 1px solid #d4d4d8; border-radius: 2px; background-color: #fff;
+  border: 1px solid #a1a1aa; border-radius: 2px; background-color: #fff;
   background-image: linear-gradient(#27272a, #27272a), repeating-linear-gradient(to bottom, #d4d4d8 0 1px, transparent 1px 3px);
   background-size: 9px 2px, 11px 10px; background-position: 3px 4px, 3px 9px; background-repeat: no-repeat;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, .06);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .14);
   will-change: transform; backface-visibility: hidden;
 }
 .gtile.v1 { background-size: 6px 2px, 11px 12px; }

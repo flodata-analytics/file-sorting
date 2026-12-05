@@ -1,6 +1,8 @@
 import { motion } from "motion/react";
 
-/** A tiny monochrome "PDF page" tile. `waiting`: its page is still flying in from the globe, so keep the spot empty. */
+const ext = (name = "") => (name.match(/\.(\w{1,4})$/)?.[1] || "PDF").toUpperCase();
+
+/** A tiny monochrome "page" tile, labelled with the file type (PDF, DOCX, XLSX...). `waiting`: its page is still flying in from the globe, so keep the spot empty. */
 export default function FileTile({ file, floating = false, style, dim = false, waiting = false, thumb }) {
   return (
     <motion.div
@@ -34,7 +36,7 @@ export default function FileTile({ file, floating = false, style, dim = false, w
       <span className="absolute left-1 right-1 top-3.5 h-px bg-zinc-300 dark:bg-zinc-600" />
       <span className="absolute left-1 right-1.5 top-[18px] h-px bg-zinc-300 dark:bg-zinc-600" />
       <span className="absolute left-1 right-2 top-[22px] h-px bg-zinc-300 dark:bg-zinc-600" />
-      <span className="absolute bottom-1 left-1 text-[5.5px] font-bold leading-none tracking-wide text-zinc-500">PDF</span>
+      <span className="absolute bottom-1 left-1 text-[5.5px] font-bold leading-none tracking-wide text-zinc-500">{ext(file.name)}</span>
       {/* the real first page, over the drawn one */}
       {thumb && (
         <img src={thumb} alt="" loading="lazy" decoding="async" draggable={false}

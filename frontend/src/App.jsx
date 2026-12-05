@@ -24,6 +24,7 @@ export default function App() {
   const [source, setSource] = useState(null);     // live scan of the source folder
   const [health, setHealth] = useState(null);
   const [categories, setCategories] = useState([]);
+  const [keywordFolders, setKeywordFolders] = useState([]);
   const [defaults, setDefaults] = useState([]);
   const [job, setJob] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -33,6 +34,7 @@ export default function App() {
   const [openFolder, setOpenFolder] = useState(null);
   const [flying, setFlying] = useState(() => new Set());   // sorted files whose page is still flying to its card
   const esRef = useRef(null);
+  const resumedRef = useRef(null);
   const toastTimer = useRef(null);
 
   const running = job && !TERMINAL.includes(job.status);
@@ -47,6 +49,7 @@ export default function App() {
     api("/health").then(setHealth).catch(() => setHealth(null));
     api("/categories").then(setCategories).catch(() => {});
     api("/categories/default").then(setDefaults).catch(() => {});
+    api("/categories/keywords").then(setKeywordFolders).catch(() => {});
   }, []);
 
   const notify = useCallback((msg) => {
@@ -67,7 +70,7 @@ export default function App() {
     return () => { alive = false; clearTimeout(t0); clearInterval(iv); };
   }, [cfg.source, cfg.recursive, cfg.destination]);
 
-  // ---- a sample of the folder's PDFs, so the globe shows real pages before sorting ----
+  // ---- a sample of the folder's files, so the globe shows real pages before sorting ----
   const [previews, setPreviews] = useState([]);
   useEffect(() => {
     if (!source?.exists || !source.count) { setPreviews([]); return; }
@@ -86,6 +89,11 @@ export default function App() {
       const s = JSON.parse(e.data);
       setJob(s);
       if (s.processed > 0) setCanRemove(true);
+      // carried on from a stopped run: say so once
+      if (s.resumed > 0 && s.status === "running" && resumedRef.current !== s.id) {
+        resumedRef.current = s.id;
+        notify(`Carrying on from last time: ${s.resumed.toLocaleString()} files were already sorted, so they are skipped.`);
+      }
       if (TERMINAL.includes(s.status)) {
         es.close();
         if (s.status === "error" && s.error) notify(s.error);
@@ -155,12 +163,18 @@ export default function App() {
 
   const openDest = () => job && api("/open", { method: "POST", body: { path: job.destination } }).catch((e) => notify(e.message));
 
-  const regular = job?.categories ?? [];
+  // every folder gets a card from the start (empty ones dashed, like Duplicates), in the folder-list order
+  const empty = (key, name) => ({ key, name, count: 0, bytes: 0, recent: [] });
+  const plan = job ? job.all_folders.map((f) => [f.key, f.name])
+    : (cfg.mode === "claude" ? categories : keywordFolders).map((c) => [c.key, c.label]);
+  const used = new Map((job?.categories ?? []).map((c) => [c.key, c]));
+  const regular = [...plan.map(([k, name]) => used.get(k) ?? empty(k, name)),
+                   ...(job?.categories ?? []).filter((c) => !plan.some(([k]) => k === c.key))];
   const special = job?.special ?? [
     { key: "_duplicates", name: "Duplicates", count: 0, bytes: 0, recent: [] },
     { key: "_review", name: "Needs review", count: 0, bytes: 0, recent: [] },
   ];
-  const folderName = (cfg.source || "").split(/[\\/]/).filter(Boolean).pop() || "your PDFs";
+  const folderName = (cfg.source || "").split(/[\\/]/).filter(Boolean).pop() || "your files";
   const eta = job && running && job.processed > 0 ? (job.elapsed / job.processed) * (job.total - job.processed) : null;
   const preparing = running && job.total && job.prepared < job.total;
 
@@ -208,23 +222,32 @@ export default function App() {
       <StatsRow source={source} job={job} />
 
       <LayoutGroup>
-        <div className="grid flex-1 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(300px,360px)_280px]">
+        <div className="grid flex-1 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(360px,460px)_280px]">
           <section>
             <div className="mb-2 flex justify-between px-1">
               <span className="label">Folders {job?.status === "done" && "· click one to see every file"}</span>
               <span className="label num">{n(job?.sorted ?? 0)}</span>
             </div>
             {regular.length ? (
-              <div className="grid grid-cols-[repeat(auto-fill,minmax(230px,1fr))] items-start gap-3">
-                {regular.map((c) => <CategoryCard key={c.key} cat={c} onOpen={setOpenFolder} flying={flying} jobId={job?.id} />)}
-              </div>
+              <>
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(210px,1fr))] items-start gap-3">
+                  {regular.map((c) => <CategoryCard key={c.key} cat={c} tone={c.count ? "default" : "special"} onOpen={setOpenFolder} flying={flying} jobId={job?.id} />)}
+                </div>
+                {!job && (
+                  <p className="mt-2.5 px-1 text-[11px] text-zinc-500">
+                    {cfg.mode === "claude"
+                      ? "Claude reads each file, picks one of these folders and writes a one-line summary."
+                      : "Keyword mode always uses these fixed folders."}
+                  </p>
+                )}
+              </>
             ) : (
               <div className="grid h-48 place-items-center rounded-xl border border-dashed border-zinc-200 text-center text-[12.5px] text-zinc-400 dark:border-zinc-800">
                 <div>
                   Folders fill up here as files are sorted.
                   <br />
                   {cfg.mode === "claude"
-                    ? "Claude reads each PDF, picks a folder and writes a one-line summary."
+                    ? "Claude reads each file, picks a folder and writes a one-line summary."
                     : "Keyword mode uses 12 fixed folders (invoices, resumes, maps, government notices…)."}
                 </div>
               </div>
@@ -252,7 +275,7 @@ export default function App() {
 
       {editing && (
         <FoldersModal
-          initial={categories} defaults={defaults} source={source?.exists ? cfg.source : ""} recursive={cfg.recursive}
+          initial={categories} defaults={defaults} source={source?.exists ? cfg.source : ""} recursive={cfg.recursive} model={cfg.model}
           notify={notify} onClose={() => setEditing(false)}
           onSave={(c) => { setCategories(c); setEditing(false); notify(`Saved ${c.length} folders.`); }}
         />
@@ -278,7 +301,7 @@ export default function App() {
         )}
         <span className="mt-2.5 flex items-center gap-2 rounded-lg bg-zinc-50 px-3 py-2 text-[12px] text-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">
           <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
-          Your original PDFs are not touched.
+          Your original files are not touched.
         </span>
       </ConfirmDialog>
 

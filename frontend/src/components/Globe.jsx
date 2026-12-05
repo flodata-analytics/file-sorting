@@ -3,7 +3,7 @@ import { CheckCircle2 } from "lucide-react";
 import { n } from "../lib.js";
 
 /*
- * The middle stage: every PDF still to sort is a tiny page on a slowly turning globe.
+ * The middle stage: every file still to sort is a tiny page on a slowly turning globe.
  * When a file is sorted, one page leaves the globe and flies into its folder card.
  * Drawn straight to the DOM each frame (no React re-render), like the photo-sorter demo it is based on.
  */
@@ -206,7 +206,7 @@ export default function Globe({ job, idleCount = 0, previews = [], setHidden, pe
       if (!reducedMotion()) rot += dt * 0.00035;
       const tilt = Math.sin(now / 4000) * 0.35;
       const cx = stage.clientWidth / 2, cy = stage.clientHeight * 0.45;
-      const R = Math.min(stage.clientWidth, stage.clientHeight) * 0.36;
+      const R = Math.min(stage.clientWidth, stage.clientHeight) * 0.43;
       const ca = Math.cos(rot), sa = Math.sin(rot), cb = Math.cos(tilt), sb = Math.sin(tilt);
       for (const t of st.tiles) {
         if (!t.alive) continue;
@@ -215,7 +215,7 @@ export default function Globe({ job, idleCount = 0, previews = [], setHidden, pe
         t.depth = (z + 1) / 2;
         t.s = 0.45 + t.depth * 0.75; t.sx = cx + x * R; t.sy = cy + y * R;
         t.el.style.transform = `translate3d(${(t.sx - TILE_W / 2).toFixed(1)}px,${(t.sy - TILE_H / 2).toFixed(1)}px,0) scale(${t.s.toFixed(3)})`;
-        t.el.style.opacity = (0.2 + t.depth * 0.8).toFixed(2);
+        t.el.style.opacity = (0.3 + t.depth * 0.7).toFixed(2);
         t.el.style.zIndex = Math.round(t.depth * 100);
       }
       raf = requestAnimationFrame(frame);
@@ -228,8 +228,8 @@ export default function Globe({ job, idleCount = 0, previews = [], setHidden, pe
   const waiting = job ? Math.max(job.total - job.processed - (job.in_flight_count ?? 0), 0) : idleCount;
   const reading = job?.in_flight ?? [];
   let caption;
-  if (!job) caption = idleCount ? `${n(idleCount)} PDFs ready to sort` : "Choose a PDF folder to begin";
-  else if (running && !job.total) caption = "Finding PDFs…";
+  if (!job) caption = idleCount ? `${n(idleCount)} files ready to sort` : "Choose a folder to begin";
+  else if (running && !job.total) caption = "Finding files…";
   else if (running && job.prepared < job.total) caption = `Reading files ${n(job.prepared)} / ${n(job.total)}`;
   else if (running) caption = `${n(job.in_flight_count ?? reading.length)} being read · ${n(waiting)} waiting`;
   else if (job.status === "done") caption = pending ? "Filing the last pages…" : "";
@@ -238,12 +238,14 @@ export default function Globe({ job, idleCount = 0, previews = [], setHidden, pe
   return (
     <div className="flex flex-col self-start lg:sticky lg:top-4">
       <div className="flex items-center justify-between px-1 pb-2">
-        <span className="label">{running ? "Sorting now" : "Your PDFs"}</span>
+        <span className="label">{running ? "Sorting now" : "Your files"}</span>
         <span className="label num">{n(job ? waiting : idleCount)}</span>
       </div>
-      <div ref={stageRef} className="relative h-[400px] overflow-visible">
+      <div ref={stageRef} className="relative h-[480px] overflow-visible">
+        {/* soft disc behind the globe, so it reads as a sphere on a white page too */}
+        <div aria-hidden className="pointer-events-none absolute left-1/2 top-[45%] aspect-square w-[78%] max-w-[400px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-[radial-gradient(circle,rgba(24,24,27,0.07)_0%,rgba(24,24,27,0.03)_55%,transparent_72%)] dark:bg-[radial-gradient(circle,rgba(255,255,255,0.05)_0%,rgba(255,255,255,0.02)_55%,transparent_72%)]" />
         <div ref={sphereRef}
-          className={`absolute inset-0 transition-opacity duration-500 ${job ? "opacity-100" : "opacity-40"}`} />
+          className={`absolute inset-0 transition-opacity duration-500 ${job ? "opacity-100" : "opacity-80 dark:opacity-50"}`} />
         {job?.status === "done" && pending === 0 && (
           <div className="absolute inset-0 grid place-items-center text-center">
             <div>

@@ -51,11 +51,25 @@ function PathField({ label, value, onChange, onBrowse, placeholder, hint, disabl
   );
 }
 
-const estimate = (count, mode, health) => {
+// Claude models to choose from. `speed`: rough seconds per batch of files, for the time estimate.
+export const MODELS = [
+  { id: "haiku", label: "Haiku", speed: 25, tags: [["Cheapest", "good"], ["Fastest", "good"], ["Lower accuracy", "bad"]] },
+  { id: "sonnet", label: "Sonnet", speed: 40, tags: [["Medium cost", "ok"], ["Fast", "good"], ["High accuracy", "good"]] },
+  { id: "opus", label: "Opus", speed: 70, tags: [["Costliest", "bad"], ["Slowest", "bad"], ["Best accuracy", "good"]] },
+];
+// green = good, yellow = in between, red = the trade-off; readable in both themes
+const TAG_TONE = {
+  good: "border-green-200 bg-green-50 text-green-700 dark:border-green-500/30 dark:bg-green-500/10 dark:text-green-400",
+  ok: "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-400",
+  bad: "border-red-200 bg-red-50 text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-400",
+};
+const modelOf = (id) => MODELS.find((m) => m.id === id) || MODELS[1];
+
+const estimate = (count, mode, health, model) => {
   if (!count) return null;
   if (mode === "keywords") return Math.max(count / 300, 2);
   const batches = Math.ceil(count / (health?.batch || 25));
-  return Math.ceil(batches / (health?.workers || 4)) * 40 + 10;
+  return Math.ceil(batches / (health?.workers || 4)) * modelOf(model).speed + 10;
 };
 
 export default function ConfigPanel({
@@ -64,7 +78,8 @@ export default function ConfigPanel({
 }) {
   const set = (k) => (v) => setCfg((c) => ({ ...c, [k]: v }));
   const count = source?.exists ? (cfg.limit ? Math.min(cfg.limit, source.count) : source.count) : 0;
-  const eta = estimate(count, cfg.mode, health);
+  const model = modelOf(cfg.model || health?.model);
+  const eta = estimate(count, cfg.mode, health, model.id);
 
   const sourceHint = !cfg.source ? (
     <span className="text-zinc-400">Paste a folder path or click Browse</span>
@@ -76,7 +91,7 @@ export default function ConfigPanel({
         <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-zinc-950 opacity-50 dark:bg-white" />
         <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-zinc-950 dark:bg-white" />
       </span>
-      <b className="num">{n(source.count)}</b> PDFs found · {bytes(source.bytes)} · updating live
+      <b className="num">{n(source.count)}</b> files found · {bytes(source.bytes)} · updating live
     </span>
   ) : (
     <span className="text-zinc-950 underline decoration-dotted dark:text-white">Folder not found</span>
@@ -94,8 +109,8 @@ export default function ConfigPanel({
   return (
     <div className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950">
       <div className="flex flex-col gap-3 lg:flex-row">
-        <PathField label="PDF folder" value={cfg.source} onChange={set("source")} onBrowse={() => onBrowse("source")}
-          placeholder="D:\My PDFs" hint={sourceHint} disabled={running} />
+        <PathField label="Folder to sort" value={cfg.source} onChange={set("source")} onBrowse={() => onBrowse("source")}
+          placeholder="D:\My documents" hint={sourceHint} disabled={running} />
         <PathField label="Put sorted copies in" value={cfg.destination} onChange={set("destination")}
           onBrowse={() => onBrowse("destination")} placeholder="(optional)" hint={destHint} disabled={running} />
       </div>
@@ -129,6 +144,26 @@ export default function ConfigPanel({
           <Segmented value={cfg.mode} onChange={set("mode")} disabled={running}
             options={[["claude", "Claude (your plan)", Sparkles], ["keywords", "Keywords (free)", Type]]} />
         </div>
+        {cfg.mode === "claude" && (
+          <div className="flex items-center gap-2">
+            <span className="label">Model</span>
+            <Segmented value={model.id} onChange={set("model")} disabled={running}
+              options={MODELS.map((m) => [m.id, m.label])} />
+            <span className="flex flex-wrap gap-1">
+              {model.tags.map(([text, tone]) => (
+                <span key={text} className={`rounded-md border px-1.5 py-0.5 text-[11px] font-semibold ${TAG_TONE[tone]}`}>{text}</span>
+              ))}
+            </span>
+          </div>
+        )}
+        {cfg.mode === "claude" && (
+          <label className="flex cursor-pointer items-center gap-2 text-[12px] text-zinc-600 dark:text-zinc-400"
+            title="Sorted copies named like xyz.pdf or scan001.pdf get a clear name, e.g. Receipt - Airtel bill - 2026-03-12.pdf. Your originals keep their names.">
+            <input type="checkbox" checked={!!cfg.rename} disabled={running}
+              onChange={(e) => set("rename")(e.target.checked)} className="accent-zinc-950 dark:accent-white" />
+            Rename unclear file names
+          </label>
+        )}
         <label className="flex cursor-pointer items-center gap-2 text-[12px] text-zinc-600 dark:text-zinc-400">
           <input type="checkbox" checked={!!cfg.limit} disabled={running}
             onChange={(e) => set("limit")(e.target.checked ? 50 : 0)} className="accent-zinc-950 dark:accent-white" />
@@ -147,7 +182,7 @@ export default function ConfigPanel({
             </span>
           )}
           <button type="button" onClick={onRemove} disabled={running || !canRemove || busy}
-            title="Deletes the sorted copies. Your original PDFs are never touched."
+            title="Deletes the sorted copies. Your original files are never touched."
             className="flex items-center gap-1.5 rounded-lg border border-zinc-200 px-3 py-2 text-[12.5px] font-medium hover:bg-zinc-50 disabled:opacity-40 dark:border-zinc-800 dark:hover:bg-zinc-900">
             <Trash2 size={13} /> Remove sorted copies
           </button>
@@ -169,9 +204,8 @@ export default function ConfigPanel({
       <p className="mt-3 flex items-center gap-1.5 text-[11.5px] text-zinc-500">
         <ShieldCheck size={13} className="shrink-0" />
         <span>
-          Your PDFs are only read, never moved or changed. Sorted copies are made instead.
-          {cfg.mode === "claude" && health?.claude_code &&
-            ` Claude Code ${health.claude_code} reads them on your Claude plan; no API key needed.`}
+          Your files are only read, never changed{cfg.mode === "claude" && cfg.rename ? " (only the sorted copies get new names)" : ""}.
+          {cfg.mode === "claude" && health?.claude_code && " Uses your Claude plan, no API key."}
         </span>
       </p>
 

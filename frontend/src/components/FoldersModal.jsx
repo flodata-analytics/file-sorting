@@ -7,7 +7,7 @@ import { api, compact } from "../lib.js";
 const input =
   "w-full rounded-md border border-zinc-200 bg-white px-2 py-1.5 text-[12.5px] outline-none focus:border-zinc-950 dark:border-zinc-800 dark:bg-zinc-950 dark:focus:border-white";
 
-export default function FoldersModal({ initial, defaults, source, recursive, onSave, onClose, notify }) {
+export default function FoldersModal({ initial, defaults, source, recursive, model, onSave, onClose, notify }) {
   const [rows, setRows] = useState(initial.map((c) => ({ ...c })));
   const [groupBy, setGroupBy] = useState("type");
   const [suggesting, setSuggesting] = useState(false);
@@ -19,7 +19,7 @@ export default function FoldersModal({ initial, defaults, source, recursive, onS
     setSuggesting(true);
     setNote(null);
     try {
-      const r = await api("/suggest", { method: "POST", body: { source, group_by: groupBy, recursive } });
+      const r = await api("/suggest", { method: "POST", body: { source, group_by: groupBy, recursive, model } });
       setRows(r.folders);
       setNote(`Claude looked at ${r.sampled} of your files and suggested ${r.folders.length} folders ` +
         `(${compact(r.tokens_in + r.tokens_out)} tokens). Edit anything, then Save.`);
@@ -43,7 +43,7 @@ export default function FoldersModal({ initial, defaults, source, recursive, onS
     <Modal
       wide
       title="Folders"
-      subtitle="Claude puts each PDF into one of these. The rule is what Claude reads to decide. The last folder catches everything else."
+      subtitle="Claude puts each file into one of these. The rule is what Claude reads to decide. The last folder catches everything else."
       onClose={onClose}
       footer={
         <>
@@ -64,7 +64,7 @@ export default function FoldersModal({ initial, defaults, source, recursive, onS
       <div className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-dashed border-zinc-300 p-3 dark:border-zinc-700">
         <Sparkles size={15} />
         <div className="min-w-0 flex-1 text-[12.5px]">
-          <b>Not sure what's in there?</b> Let Claude look at a sample of your PDFs and suggest folders.
+          <b>Not sure what's in there?</b> Let Claude look at a sample of your files and suggest folders.
         </div>
         <Segmented value={groupBy} onChange={setGroupBy}
           options={[["type", "By document type"], ["client", "By client / project"]]} />
@@ -73,7 +73,7 @@ export default function FoldersModal({ initial, defaults, source, recursive, onS
           {suggesting ? <LoaderCircle size={13} className="animate-spin" /> : <Sparkles size={12} />}
           {suggesting ? "Looking…" : "Suggest folders"}
         </button>
-        {!source && <span className="w-full text-[11px] text-zinc-500">Choose a PDF folder first.</span>}
+        {!source && <span className="w-full text-[11px] text-zinc-500">Choose a folder first.</span>}
         {note && <span className="w-full text-[11.5px] text-zinc-600 dark:text-zinc-400">{note}</span>}
       </div>
 

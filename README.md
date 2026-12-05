@@ -50,7 +50,9 @@ cd file-sorting
 ```
 The dashboard opens at http://localhost:5173. Pick your **PDF folder**, then **Start sorting**.
 
-**Next time:** just double-click `start.bat` in the `file-sorting` folder. To stop it, close the two black windows.
+**Next time:** just double-click `start.bat` in the `file-sorting` folder. It runs hidden in the background
+(no black windows) and opens the dashboard. To stop it, double-click `stop.bat`.
+If something goes wrong, the `logs` folder has its messages.
 
 ## The dashboard  (dummy)
 
@@ -81,7 +83,7 @@ Settings (environment variables): `CLAUDE_MODEL` (default `sonnet`), `CLAUDE_WOR
 
 ## If something breaks
 
-- *"Claude Code was not found"*: install it, run `claude` once in a terminal to sign in, then restart `start.bat`.
+- *"Claude Code was not found"*: install it, run `claude` once in a terminal to sign in, then run `stop.bat` and `start.bat` again.
 - *"Claude Code stopped: … usage limit"*: your plan's limit was reached. Wait for it to reset, press
   **Remove sorted copies**, and start again (or use **Try 50 files first** to sort in smaller runs).
 - A file in `_Needs_Review`: Claude couldn't label it. Click the folder and move it by hand.

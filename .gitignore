@@ -9,6 +9,12 @@ backend/categories.json
 *(sorted)/
 sorted.csv
 *.pdf
+*.doc
+*.docx
+*.xls
+*.xlsx
+*.xlsm
+*.csv
 
 # ---- backend (Python) ----
 .venv/
@@ -39,3 +45,6 @@ npm-debug.log*
 Thumbs.db
 desktop.ini
 *.log
+
+# messages from the background servers (start.bat)
+logs/
