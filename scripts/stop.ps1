@@ -13,5 +13,5 @@ foreach ($port in 8000, 5173) {
             $stopped++
         }
 }
-if ($stopped) { Write-Host "The PDF sorter has been stopped." } else { Write-Host "The PDF sorter was not running." }
+if ($stopped) { Write-Host "Sortify has been stopped." } else { Write-Host "Sortify was not running." }
 Start-Sleep -Seconds 2  # time to read the message before this window closes

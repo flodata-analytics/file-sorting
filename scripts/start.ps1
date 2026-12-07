@@ -21,7 +21,7 @@ if (-not (Get-Command claude -ErrorAction SilentlyContinue)) {
 if (Test-Port 8000) {
     Write-Host "The sorter is already running."
 } else {
-    Write-Host "Starting the PDF sorter in the background..."
+    Write-Host "Starting Sortify in the background..."
     Start-Process -FilePath "$root\backend\.venv\Scripts\python.exe" `
         -ArgumentList "-m", "uvicorn", "app.main:app", "--port", "8000" `
         -WorkingDirectory "$root\backend" -WindowStyle Hidden `

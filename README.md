@@ -1,4 +1,6 @@
-# PDF Sorter
+# Sortify
+
+*Powered by Claude*
 
 Point it at a folder of PDFs. Claude reads every file, sorts copies into folders, writes a one-line summary
 of each, finds duplicates, and you watch it happen on a live dashboard on your own computer.
@@ -53,6 +55,23 @@ The dashboard opens at http://localhost:5173. Pick your **PDF folder**, then **S
 **Next time:** just double-click `start.bat` in the `file-sorting` folder. It runs hidden in the background
 (no black windows) and opens the dashboard. To stop it, double-click `stop.bat`.
 If something goes wrong, the `logs` folder has its messages.
+
+## The app (no start.bat or stop.bat)
+
+Sortify can also be built as an app that opens in its own window. Close the window to stop it.
+
+- **Windows:** double-click `build_exe.bat`. The app appears as `release\Sortify.exe`.
+- **Mac:** on the GitHub page, open **Actions > Build desktop app > Run workflow**. Download the zip for your
+  Mac (Apple chip or Intel) from the bottom of the finished run.
+
+Whoever uses the app does not need Python or Node.js. For sorting with Claude they still need
+[Claude Code](https://claude.com/claude-code) installed and signed in; keyword sorting works without it.
+
+The app is not code-signed, so the first launch shows a warning. Windows: **More info > Run anyway**.
+Mac: try to open it, then **System Settings > Privacy & Security > Open Anyway**.
+
+The app keeps your folder list and its log in `%LOCALAPPDATA%\Sortify`
+(Mac: `~/Library/Application Support/Sortify`).
 
 ## The dashboard  (dummy)
 

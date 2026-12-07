@@ -217,7 +217,14 @@ export default function App() {
   return (
     <div className="mx-auto flex min-h-full max-w-[1400px] flex-col gap-4 px-5 py-5">
       <header className="flex flex-wrap items-center gap-3">
-        <h1 className="text-[22px] font-semibold tracking-tight">Sorting {folderName}</h1>
+        <div className="mr-1 flex items-center gap-2.5 border-r border-zinc-200 pr-4 dark:border-zinc-800">
+          <img src="/icon.png" alt="" className="h-10 w-10" />
+          <div className="leading-tight">
+            <h1 className="text-[22px] font-bold tracking-tight">Sortify</h1>
+            <p className="text-[10.5px] font-medium text-zinc-500">Powered by Claude</p>
+          </div>
+        </div>
+        <h2 className="text-[15px] font-semibold tracking-tight">Sorting {folderName}</h2>
         {source?.exists && (
           <span className="num rounded-md border border-zinc-200 px-1.5 py-0.5 font-mono text-[11px] font-semibold dark:border-zinc-800">
             {n(live?.total || source.count)}

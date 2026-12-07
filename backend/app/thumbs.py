@@ -5,7 +5,9 @@ from pathlib import Path
 
 import pypdfium2 as pdfium
 
-CACHE = Path(__file__).resolve().parent.parent / "work" / "thumbs"
+from .paths import DATA
+
+CACHE = DATA / "work" / "thumbs"
 WIDTH = 72            # px: sharp enough for the 28 px card tiles on high-DPI screens, ~2-4 KB each
 _lock = threading.Lock()  # pdfium is not thread-safe
 

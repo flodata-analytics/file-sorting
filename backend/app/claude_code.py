@@ -7,10 +7,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+from .paths import DATA
+
 # Models the person can pick in the dashboard (Claude Code aliases, always the latest of each).
 MODELS = ("haiku", "sonnet", "opus")
 MODEL = os.environ.get("CLAUDE_MODEL", "sonnet")  # the default when none is picked
-WORK = Path(__file__).resolve().parent.parent / "work"  # empty folder Claude runs in, so no project settings leak in
+WORK = DATA / "work"  # empty folder Claude runs in, so no project settings leak in
 
 
 class ClaudeCodeError(Exception):
@@ -55,9 +57,14 @@ def find_claude() -> str | None:
     exe = shutil.which("claude")
     if exe:
         return exe
-    for cand in (Path.home() / ".local" / "bin" / "claude.exe",
-                 Path(os.environ.get("APPDATA", "")) / "npm" / "claude.cmd"):
-        if cand.exists():
+    if sys.platform == "win32":
+        places = (Path.home() / ".local" / "bin" / "claude.exe",
+                  Path(os.environ.get("APPDATA", "")) / "npm" / "claude.cmd")
+    else:
+        places = (Path.home() / ".local" / "bin" / "claude", Path.home() / ".claude" / "local" / "claude",
+                  Path("/opt/homebrew/bin/claude"), Path("/usr/local/bin/claude"))
+    for cand in places:
+        if cand.is_file():
             return str(cand)
     return None
 
@@ -67,7 +74,8 @@ def version() -> str | None:
     if not exe:
         return None
     try:
-        out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=30, **_no_window())
+        out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=30,
+                             stdin=subprocess.DEVNULL, **_no_window())
         return out.stdout.strip().split(" ")[0] or None
     except Exception:
         return None
@@ -91,7 +99,7 @@ def run(prompt: str, schema: dict, *, tools: tuple[str, ...] = (), add_dirs: tup
         cmd += ["--tools", ""]
     for d in add_dirs:
         cmd += ["--add-dir", d]
-    WORK.mkdir(exist_ok=True)
+    WORK.mkdir(parents=True, exist_ok=True)
     try:
         r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8",
                            errors="replace", timeout=timeout, cwd=WORK, **_no_window())

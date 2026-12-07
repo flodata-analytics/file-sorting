@@ -1,4 +1,4 @@
-"""FastAPI server for the PDF sorter dashboard.
+"""FastAPI server for the Sortify dashboard.
 
 Run:  uvicorn app.main:app --port 8000   (from the backend folder)
 """
@@ -15,14 +15,16 @@ from typing import Literal
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import claude_code, thumbs
+from .paths import RESOURCES
 from .pdf_utils import SUPPORTED
 from .sorter import (BATCH, KEYWORD_CATEGORIES, WORKERS, Job, default_destination, load_categories, remove_copies,
                      list_files, previous_progress, save_categories, scan, suggest)
 
-app = FastAPI(title="PDF Sorter")
+app = FastAPI(title="Sortify")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
@@ -31,7 +33,8 @@ app.add_middleware(
 )
 
 JOBS: dict[str, Job] = {}
-DEFAULT_CATEGORIES = Path(__file__).resolve().parent.parent / "categories.default.json"
+DEFAULT_CATEGORIES = RESOURCES / "categories.default.json"
+FOLDER_PICKER = None  # the desktop app puts its own folder picker here (see desktop.py)
 _CLAUDE_VERSION: dict = {}
 
 
@@ -147,6 +150,8 @@ def suggest_folders(req: SuggestRequest):
 @app.post("/api/pick-folder")
 def pick_folder():
     """Open the native folder picker on this computer and return the chosen path."""
+    if FOLDER_PICKER:
+        return {"path": FOLDER_PICKER()}
     code = (
         "import tkinter as tk\nfrom tkinter import filedialog\n"
         "r = tk.Tk(); r.withdraw(); r.attributes('-topmost', True)\n"
@@ -303,3 +308,8 @@ def open_path(req: OpenRequest):
     else:
         subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(p)])
     return {"ok": True}
+
+
+def serve_dashboard(folder: Path):
+    """Desktop app only: serve the built dashboard from the backend itself (added after the /api routes)."""
+    app.mount("/", StaticFiles(directory=folder, html=True), name="dashboard")

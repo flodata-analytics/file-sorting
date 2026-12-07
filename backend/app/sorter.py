@@ -16,10 +16,10 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from . import claude_code, classify_keywords
+from .paths import DATA, RESOURCES
 from .pdf_utils import SUPPORTED, read_file, sha256, squash
 
-ROOT = Path(__file__).resolve().parent.parent
-CATEGORIES_FILE = ROOT / "categories.json"
+CATEGORIES_FILE = DATA / "categories.json"
 LOG_NAME = "sorted.csv"
 # Progress, saved as it goes in the SORTED folder (never in the original one), so a stopped run can carry on.
 PROGRESS_NAME = "sorter-progress.json"
@@ -39,7 +39,7 @@ SPECIAL = {DUP: "_Duplicates", REVIEW: "_Needs_Review"}
 
 def load_categories() -> list[dict]:
     # categories.json is the person's own list (kept out of git); a fresh copy starts from the defaults
-    path = CATEGORIES_FILE if CATEGORIES_FILE.exists() else ROOT / "categories.default.json"
+    path = CATEGORIES_FILE if CATEGORIES_FILE.exists() else RESOURCES / "categories.default.json"
     with open(path, encoding="utf-8") as f:
         return json.load(f)
 
@@ -62,6 +62,7 @@ def clean_categories(cats: list[dict]) -> list[dict]:
 
 def save_categories(cats: list[dict]) -> list[dict]:
     cats = clean_categories(cats)
+    CATEGORIES_FILE.parent.mkdir(parents=True, exist_ok=True)
     with open(CATEGORIES_FILE, "w", encoding="utf-8") as f:
         json.dump(cats, f, indent=1)
     return cats

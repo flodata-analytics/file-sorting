@@ -51,3 +51,8 @@ logs/
 
 
 backend/work/thumb/
+
+# desktop app build (see desktop/build.py)
+.venv-build/
+build/
+release/
