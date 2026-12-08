@@ -1,4 +1,5 @@
 import { FolderOpen, Play, Square, Trash2, Sparkles, Type, LoaderCircle, Pencil, ShieldCheck } from "lucide-react";
+import FolderChips from "./FolderChips.jsx";
 import { bytes, duration, n } from "../lib.js";
 
 export function Segmented({ value, onChange, options, disabled }) {
@@ -74,7 +75,7 @@ const estimate = (count, mode, health, model) => {
 
 export default function ConfigPanel({
   cfg, setCfg, source, health, categories, running, canRemove, busy,
-  onStart, onStop, onRemove, onBrowse, onEditFolders, resumeLeft,
+  onStart, onStop, onRemove, onBrowse, onEditFolders, resumeLeft, hasKind,
 }) {
   const set = (k) => (v) => setCfg((c) => ({ ...c, [k]: v }));
   const count = source?.exists ? (cfg.limit ? Math.min(cfg.limit, source.count) : source.count) : 0;
@@ -104,13 +105,13 @@ export default function ConfigPanel({
   );
 
   const claudeMissing = cfg.mode === "claude" && health && !health.claude_code;
-  const shown = cfg.mode === "keywords" ? null : categories;
+  const shown = cfg.mode === "keywords" ? null : categories.filter((c) => hasKind(c.kind));
 
   return (
     <div className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950">
       <div className="flex flex-col gap-3 lg:flex-row">
         <PathField label="Folder to sort" value={cfg.source} onChange={set("source")} onBrowse={() => onBrowse("source")}
-          placeholder="D:\My documents" hint={sourceHint} disabled={running} />
+          placeholder="D:\My files" hint={sourceHint} disabled={running} />
         <PathField label="Put sorted copies in" value={cfg.destination} onChange={set("destination")}
           onBrowse={() => onBrowse("destination")} placeholder="(optional)" hint={destHint} disabled={running} />
       </div>
@@ -118,18 +119,11 @@ export default function ConfigPanel({
       {/* folders */}
       <div className="mt-1 flex items-start gap-3 border-t border-zinc-100 pt-3 dark:border-zinc-900">
         <span className="label mt-1.5 shrink-0">Folders</span>
-        <div className="flex min-w-0 flex-1 flex-wrap gap-1.5">
-          {shown ? shown.map((c) => (
-            <span key={c.key} title={c.rule}
-              className="rounded-md border border-zinc-200 px-2 py-1 text-[11.5px] text-zinc-700 dark:border-zinc-800 dark:text-zinc-300">
-              {c.label}
-            </span>
-          )) : (
-            <span className="py-1 text-[11.5px] text-zinc-500">
-              Keyword mode uses 12 fixed folders (invoices, resumes, maps, government notices…). Switch to Claude to use your own.
-            </span>
-          )}
-        </div>
+        {shown ? <FolderChips folders={shown} /> : (
+          <span className="min-w-0 flex-1 py-1 text-[11.5px] text-zinc-500">
+            Keyword mode uses fixed folders and goes by names and file details only. Switch to Claude to use your own.
+          </span>
+        )}
         {shown && (
           <button type="button" onClick={onEditFolders} disabled={running}
             className="flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-200 px-3 py-1.5 text-[12px] font-medium hover:bg-zinc-50 disabled:opacity-40 dark:border-zinc-800 dark:hover:bg-zinc-900">
@@ -208,6 +202,13 @@ export default function ConfigPanel({
           {cfg.mode === "claude" && health?.claude_code && " Uses your Claude plan, no API key."}
         </span>
       </p>
+
+      {cfg.mode === "claude" && source?.kinds?.audio > 0 && (
+        <p className="mt-1.5 text-[11.5px] text-zinc-500">
+          Audio without artist details is listened to on this computer, which takes longer. The first time, a one-time
+          download of about 500 MB is needed.
+        </p>
+      )}
 
       {claudeMissing && (
         <p className="mt-2 rounded-lg border border-dashed border-zinc-300 px-3 py-2 text-[12px] text-zinc-600 dark:border-zinc-700 dark:text-zinc-400">

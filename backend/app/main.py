@@ -20,8 +20,8 @@ from pydantic import BaseModel
 
 from . import claude_code, thumbs
 from .paths import RESOURCES
-from .pdf_utils import SUPPORTED
-from .sorter import (BATCH, KEYWORD_CATEGORIES, WORKERS, Job, default_destination, load_categories, remove_copies,
+from .media import SUPPORTED
+from .sorter import (BATCH, WORKERS, Job, default_destination, keyword_folders, load_categories, remove_copies,
                      list_files, previous_progress, save_categories, scan, suggest)
 
 app = FastAPI(title="Sortify")
@@ -100,7 +100,7 @@ def thumb_response(p: Path):
 
 @app.get("/api/thumb")
 def thumb(path: str):
-    """First-page preview of one file (read only); Word and Excel files get a badge."""
+    """Preview of one file (read only); Word, Excel and audio files get a badge."""
     return thumb_response(Path(clean(path)).expanduser())
 
 
@@ -112,7 +112,7 @@ def get_categories():
 @app.get("/api/categories/keywords")
 def keyword_categories():
     """The fixed folders of Keywords mode, so the dashboard can show them before sorting starts."""
-    return KEYWORD_CATEGORIES + [{"key": "other", "label": "Other", "rule": ""}]
+    return keyword_folders()
 
 
 @app.get("/api/categories/default")

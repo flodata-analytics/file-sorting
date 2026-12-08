@@ -7,7 +7,7 @@ from pathlib import Path
 
 from pypdf import PdfReader
 
-# Every file type the sorter picks up. Anything else in the folder is left alone.
+# Document types. Photo, video and audio types are in media.py. Anything else in the folder is left alone.
 SUPPORTED = {".pdf", ".docx", ".doc", ".xlsx", ".xlsm", ".xls", ".csv"}
 MAX_CHARS = 6000  # enough to judge a document; Claude sees at most 1500 of it anyway
 

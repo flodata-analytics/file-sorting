@@ -1,14 +1,18 @@
 import { useEffect, useState } from "react";
-import { ExternalLink, FileText, FolderOpen } from "lucide-react";
+import { AudioLines, ExternalLink, FileText, FolderOpen, Image, Video } from "lucide-react";
 import Modal from "./Modal.jsx";
-import { api, bytes, n } from "../lib.js";
+import { api, bytes, duration, n } from "../lib.js";
+
+const ICON = { photo: Image, video: Video, audio: AudioLines };
 
 /** Browse one sorted folder: every file with Claude's summary; open it or move it elsewhere. */
 export default function FolderModal({ job, folder, onClose, notify, onChanged }) {
   const [files, setFiles] = useState(null);
   const [q, setQ] = useState("");
   const canMove = !["queued", "running"].includes(job.status);
-  const targets = [...job.all_folders, { key: "_review", name: "Needs review" }, { key: "_duplicates", name: "Duplicates" }];
+  const special = [{ key: "_review", name: "Needs review" }, { key: "_duplicates", name: "Duplicates" }];
+  // a photo can only move to photo folders, a song only to audio folders, and so on
+  const targetsFor = (f) => [...job.all_folders.filter((t) => (t.kind || "document") === (f.kind || "document")), ...special];
 
   const load = () => api(`/jobs/${job.id}/folder/${folder.key}`).then(setFiles).catch((e) => notify(e.message));
   useEffect(() => { load(); }, [folder.key, job.version]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -16,7 +20,7 @@ export default function FolderModal({ job, folder, onClose, notify, onChanged })
   const move = async (f, to) => {
     try {
       await api(`/jobs/${job.id}/move`, { method: "POST", body: { file_id: f.id, to } });
-      notify(`Moved ${f.name} to ${targets.find((t) => t.key === to)?.name}.`);
+      notify(`Moved ${f.name} to ${targetsFor(f).find((t) => t.key === to)?.name}.`);
       onChanged?.();
     } catch (e) {
       notify(e.message);
@@ -48,9 +52,11 @@ export default function FolderModal({ job, folder, onClose, notify, onChanged })
       }
     >
       <ul className="divide-y divide-zinc-100 dark:divide-zinc-900">
-        {shown.map((f) => (
+        {shown.map((f) => {
+          const Icon = ICON[f.kind] ?? FileText;
+          return (
           <li key={f.id} className="flex items-center gap-3 py-2.5">
-            <FileText size={16} className="shrink-0 text-zinc-400" />
+            <Icon size={16} className="shrink-0 text-zinc-400" />
             <div className="min-w-0 flex-1">
               <div className="truncate font-mono text-[12px]" title={f.src}>
                 {f.name}
@@ -66,7 +72,7 @@ export default function FolderModal({ job, folder, onClose, notify, onChanged })
               </div>
               <div className="truncate text-[12px] text-zinc-500" title={f.summary}>
                 {f.summary || "–"}
-                <span className="text-zinc-400"> · {f.pages ? `${f.pages} ${f.pages === 1 ? "page" : "pages"} · ` : ""}{bytes(f.bytes)}</span>
+                <span className="text-zinc-400"> · {f.pages ? `${f.pages} ${f.pages === 1 ? "page" : "pages"} · ` : ""}{f.duration ? `${duration(f.duration)} · ` : ""}{bytes(f.bytes)}</span>
                 {f.note && <span className="text-zinc-400"> · {f.note}</span>}
               </div>
             </div>
@@ -77,10 +83,11 @@ export default function FolderModal({ job, folder, onClose, notify, onChanged })
             <select value={folder.key} disabled={!canMove} onChange={(e) => move(f, e.target.value)}
               title={canMove ? "Move to another folder" : "Available when sorting has finished"}
               className="w-44 rounded-md border border-zinc-200 bg-white px-2 py-1 text-[12px] disabled:opacity-40 dark:border-zinc-800 dark:bg-zinc-950">
-              {targets.map((t) => <option key={t.key} value={t.key}>{t.key === folder.key ? `In: ${t.name}` : `Move to ${t.name}`}</option>)}
+              {targetsFor(f).map((t) => <option key={t.key} value={t.key}>{t.key === folder.key ? `In: ${t.name}` : `Move to ${t.name}`}</option>)}
             </select>
           </li>
-        ))}
+          );
+        })}
         {files && !shown.length && <li className="py-6 text-center text-[12.5px] text-zinc-500">Nothing here.</li>}
       </ul>
     </Modal>

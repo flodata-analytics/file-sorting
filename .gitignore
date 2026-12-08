@@ -56,3 +56,6 @@ backend/work/thumb/
 .venv-build/
 build/
 release/
+
+# speech model for audio sorting (downloaded when first needed)
+backend/models/

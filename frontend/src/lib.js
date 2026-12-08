@@ -2,6 +2,7 @@ import {
   Award, Briefcase, Calculator, ChartColumn, CircleHelp, Copy, Folder, HeartPulse,
   IdCard, Landmark, Megaphone, NotebookPen, Palette, Plane, Receipt, ReceiptText,
   Scale, ShieldCheck, UserRound, Zap, Building2, FileCode2, GraduationCap, Home,
+  AudioLines, Camera, Image, Mic, Monitor, Music, PawPrint, Phone, Podcast, Smartphone, Users, Utensils, Video,
 } from "lucide-react";
 
 export const api = async (path, opts = {}) => {
@@ -65,4 +66,32 @@ const ICONS = [
   [/home|rent|lease/i, Home],
 ];
 
-export const iconFor = (name) => ICONS.find(([re]) => re.test(name))?.[1] ?? Folder;
+// what a folder or file holds; documents have no label on the dashboard, as before
+export const KINDS = [["document", "Documents"], ["photo", "Photos"], ["video", "Videos"], ["audio", "Audio"]];
+export const kindLabel = (kind) => (kind && kind !== "document" ? KINDS.find(([k]) => k === kind)?.[1] : null);
+
+const MEDIA_ICONS = [
+  [/duplicate/i, Copy],
+  [/review/i, CircleHelp],
+  [/selfie|talking/i, Camera],
+  [/people|family|event/i, Users],
+  [/pet|animal/i, PawPrint],
+  [/food|drink/i, Utensils],
+  [/travel|nature|trip/i, Plane],
+  [/screen ?record/i, Monitor],
+  [/screenshot/i, Smartphone],
+  [/receipt|document/i, ReceiptText],
+  [/home/i, Home],
+  [/song|music/i, Music],
+  [/call/i, Phone],
+  [/voice/i, Mic],
+  [/lecture|talk|class/i, GraduationCap],
+  [/podcast|audiobook/i, Podcast],
+];
+const KIND_ICONS = { photo: Image, video: Video, audio: AudioLines };
+
+export const iconFor = (name, kind) => {
+  const media = KIND_ICONS[kind];
+  const list = media ? MEDIA_ICONS : ICONS;
+  return list.find(([re]) => re.test(name))?.[1] ?? media ?? Folder;
+};
