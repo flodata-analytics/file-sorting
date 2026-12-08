@@ -15,9 +15,10 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from . import claude_code, classify_keywords
+from . import claude_code, classify_keywords, media, sheets
 from .paths import DATA, RESOURCES
-from .pdf_utils import SUPPORTED, read_file, sha256, squash
+from .media import MEDIA_KINDS, SUPPORTED, kind_of
+from .pdf_utils import read_file, sha256, squash
 
 CATEGORIES_FILE = DATA / "categories.json"
 LOG_NAME = "sorted.csv"
@@ -28,6 +29,13 @@ RECENT_PER_CARD = 24
 BATCH = int(os.environ.get("SORTER_BATCH", 25))
 WORKERS = int(os.environ.get("CLAUDE_WORKERS", 4))
 DEMO_DELAY = float(os.environ.get("SORTER_DEMO_DELAY", "0") or 0)  # keyword mode: pause per file, to watch it
+
+# photos and videos go to Claude as numbered sheets, two per call
+SHEET_LAYOUT = {"photo": (16, 4), "video": (12, 2)}  # (cells per sheet, columns)
+SHEETS_PER_CALL = 2
+PREVIEW_PX = 384
+KIND_DIRS = {"photo": "Photos", "video": "Videos", "audio": "Audio"}  # documents sit at the top, as before
+KINDS = ("document", *MEDIA_KINDS)
 
 DUP, REVIEW = "_duplicates", "_review"
 # notes on a file that mean "Claude should look at this again when carrying on"
@@ -41,6 +49,15 @@ def load_categories() -> list[dict]:
     # categories.json is the person's own list (kept out of git); a fresh copy starts from the defaults
     path = CATEGORIES_FILE if CATEGORIES_FILE.exists() else RESOURCES / "categories.default.json"
     with open(path, encoding="utf-8") as f:
+        cats = json.load(f)
+    for c in cats:
+        c.setdefault("kind", "document")  # lists saved before photos, videos and audio had no kind
+    have = {c["kind"] for c in cats}
+    return cats + [c for c in default_categories() if c["kind"] not in have]
+
+
+def default_categories() -> list[dict]:
+    with open(RESOURCES / "categories.default.json", encoding="utf-8") as f:
         return json.load(f)
 
 
@@ -54,7 +71,8 @@ def clean_categories(cats: list[dict]) -> list[dict]:
         while key in seen or key in SPECIAL:
             key += "_"
         seen.add(key)
-        out.append({"key": key, "label": label[:50], "rule": str(c.get("rule", "")).strip()[:300]})
+        kind = c.get("kind") if c.get("kind") in KINDS else "document"
+        out.append({"key": key, "label": label[:50], "rule": str(c.get("rule", "")).strip()[:300], "kind": kind})
     if not out:
         raise ValueError("Keep at least one folder")
     return out
@@ -68,7 +86,14 @@ def save_categories(cats: list[dict]) -> list[dict]:
     return cats
 
 
-KEYWORD_CATEGORIES = [{"key": k.lower(), "label": k.replace("_", " "), "rule": ""} for k in classify_keywords.CATEGORIES]
+KEYWORD_CATEGORIES = [{"key": k.lower(), "label": k.replace("_", " "), "rule": "", "kind": "document"}
+                      for k in classify_keywords.CATEGORIES]
+
+
+def keyword_folders() -> list[dict]:
+    """The fixed folders of Keywords mode: documents, then the standard photo, video and audio folders."""
+    return (KEYWORD_CATEGORIES + [{"key": "other", "label": "Other", "rule": "", "kind": "document"}]
+            + [c for c in default_categories() if c["kind"] != "document"])
 
 
 # ---------------------------------------------------------------- scanning
@@ -82,7 +107,7 @@ def list_files(source: Path, recursive: bool = False, exclude: Path | None = Non
     out = []
     for p in items:
         try:
-            if not (p.is_file() and p.suffix.lower() in SUPPORTED):
+            if not (p.is_file() and p.suffix.lower() in SUPPORTED) or p.name.startswith("._"):
                 continue
         except OSError:
             continue
@@ -95,12 +120,14 @@ def list_files(source: Path, recursive: bool = False, exclude: Path | None = Non
 def scan(source: Path, recursive: bool, exclude: Path | None) -> dict:
     files = list_files(source, recursive, exclude)
     total = 0
+    kinds: dict[str, int] = {}
     for p in files:
+        kinds[kind_of(p)] = kinds.get(kind_of(p), 0) + 1
         try:
             total += p.stat().st_size
         except OSError:
             pass
-    return {"count": len(files), "bytes": total}
+    return {"count": len(files), "bytes": total, "kinds": kinds}
 
 
 _RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
@@ -132,7 +159,7 @@ def unique_dest(dest: Path) -> Path:
 
 def suggest(source: Path, recursive: bool, group_by: str, model: str = claude_code.MODEL) -> dict:
     """Ask Claude to propose folders from a random sample of up to 60 files."""
-    files = list_files(source, recursive, default_destination(source))
+    files = [p for p in list_files(source, recursive, default_destination(source)) if kind_of(p) == "document"]
     sample = random.Random(7).sample(files, min(60, len(files)))
     items = []
     for i, p in enumerate(sample):
@@ -144,7 +171,8 @@ def suggest(source: Path, recursive: bool, group_by: str, model: str = claude_co
     folders = clean_categories(folders)
     if folders[-1]["key"] != "other":
         folders = [f for f in folders if f["key"] != "other"] + [
-            {"key": "other", "label": "Other", "rule": "anything that fits none of the folders above"}]
+            {"key": "other", "label": "Other", "rule": "anything that fits none of the folders above",
+             "kind": "document"}]
     return {"folders": folders, "sampled": len(items), "tokens_in": tin, "tokens_out": tout, "cost_usd": cost}
 
 
@@ -166,8 +194,9 @@ class Job:
         # "finish the rest with keywords": Claude's folders, but keyword rules decide (after a plan limit)
         self.keywords_fallback = keywords_fallback and mode == "claude"
         self.stop: dict | None = None  # why the run stopped early: {"kind", "message", "resets"} (for the pop-up)
-        self.cats = load_categories() if mode == "claude" else KEYWORD_CATEGORIES + [
-            {"key": "other", "label": "Other", "rule": ""}]
+        self.cats = load_categories() if mode == "claude" else keyword_folders()
+        self.kinds = {c["key"]: c["kind"] for c in self.cats}  # folder key -> what it holds
+        self.no_speech = False  # the speech model could not be loaded: sort audio on details and names
         self.labels = {c["key"]: c["label"] for c in self.cats} | {DUP: "Duplicates", REVIEW: "Needs review"}
         self.lock = threading.Lock()
         self.cancel_event = threading.Event()
@@ -197,11 +226,15 @@ class Job:
         self.version += 1
 
     def folder_dir(self, key: str) -> Path:
-        return self.destination / (SPECIAL.get(key) or self.labels.get(key, key))
+        if key in SPECIAL:
+            return self.destination / SPECIAL[key]
+        group = KIND_DIRS.get(self.kinds.get(key, "document"))
+        base = self.destination / group if group else self.destination
+        return base / self.labels.get(key, key)
 
     def _card(self, key: str) -> dict:
         c = self.counts.get(key, {"count": 0, "bytes": 0, "recent": []})
-        return {"key": key, "name": self.labels.get(key, key), "count": c["count"], "bytes": c["bytes"],
+        return {"key": key, "name": self.labels.get(key, key), "kind": self.kinds.get(key), "count": c["count"], "bytes": c["bytes"],
                 "recent": [{"id": i, "name": shown(self.files[i]), "reason": self.files[i]["summary"]}
                            for i in c["recent"][-RECENT_PER_CARD:]]}
 
@@ -223,7 +256,7 @@ class Job:
                 "tokens_in": self.tokens_in, "tokens_out": self.tokens_out, "cost_usd": round(self.cost, 4),
                 "elapsed": round(elapsed, 1),
                 "categories": regular, "special": [self._card(DUP), self._card(REVIEW)],
-                "all_folders": [{"key": c["key"], "name": c["label"]} for c in self.cats],
+                "all_folders": [{"key": c["key"], "name": c["label"], "kind": c["kind"]} for c in self.cats],
                 "in_flight": list(self.in_flight.values())[:40],
                 "in_flight_count": len(self.in_flight),
                 "resumed": self.resumed, "rename": self.rename, "renamed": self.renamed,
@@ -232,7 +265,7 @@ class Job:
 
     def folder_files(self, key: str) -> list[dict]:
         with self.lock:
-            return [{**{k: f[k] for k in ("id", "summary", "bytes", "pages", "dest", "src", "note")},
+            return [{**{k: f[k] for k in ("id", "summary", "bytes", "pages", "dest", "src", "note", "kind", "duration")},
                      "name": shown(f), "original_name": f["name"] if f.get("renamed") else None,
                      "name_score": f.get("name_score")}
                     for f in self.files.values() if f["folder"] == key]
@@ -288,12 +321,15 @@ class Job:
             old = rec["folder"]
             if old == to:
                 return rec
+            if to not in SPECIAL and self.kinds.get(to, "document") != rec["kind"]:
+                raise ValueError(f"This {rec['kind']} cannot go into a folder of another kind")
             src = Path(rec["dest"])
             dest = unique_dest(self.folder_dir(to) / Path(rec["dest"]).name)
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(src), str(dest))
-            if src.parent.exists() and not any(src.parent.iterdir()):
-                src.parent.rmdir()
+            for parent in (src.parent, src.parent.parent):  # also an emptied Photos / Videos / Audio
+                if parent != self.destination and parent.exists() and not any(parent.iterdir()):
+                    parent.rmdir()
             for k, delta in ((old, -1), (to, 1)):
                 c = self.counts.setdefault(k, {"count": 0, "bytes": 0, "recent": []})
                 c["count"] += delta
@@ -362,7 +398,7 @@ class Job:
                 size, mtime = 0, 0
             self.files[f"f{i}"] = {"id": f"f{i}", "name": p.name, "src": str(p), "bytes": size, "mtime_ns": mtime,
                                    "pages": 0, "folder": None, "summary": "", "dest": None, "note": "", "text": "",
-                                   "done": False}
+                                   "done": False, "kind": kind_of(p), "duration": 0.0}
         self._restore_previous()
         with self.lock:
             self.total, self.total_bytes = len(paths), sum(f["bytes"] for f in self.files.values())
@@ -372,6 +408,7 @@ class Job:
         # 1. read text + fingerprints (parallel, local only)
         def prep(rec):
             self._check()
+            self._look(rec)
             if rec["done"]:
                 if not rec.get("sha"):
                     try:
@@ -379,7 +416,7 @@ class Job:
                     except OSError:
                         rec["sha"] = "unreadable:" + rec["id"]
                 return rec, rec["text"], rec["pages"], rec["sha"], rec.get("text_hash")
-            text, pages = read_file(Path(rec["src"]))
+            text, pages = read_file(Path(rec["src"])) if rec["kind"] == "document" else ("", 0)
             text = squash(text)
             try:
                 h = sha256(Path(rec["src"]))
@@ -396,7 +433,8 @@ class Job:
             todo = [r for r in self.files.values() if not r["done"]] + [r for r in self.files.values() if r["done"]]
             for rec, text, pages, h, th in pool.map(prep, todo):
                 rec.update(text=text, pages=pages, sha=h, text_hash=th)
-                by_hash.setdefault(h, []).append(rec)
+                # empty files are broken, not copies of each other
+                by_hash.setdefault(h if rec["bytes"] else "empty:" + rec["id"], []).append(rec)
                 if rec["done"]:
                     continue
                 with self.lock:
@@ -427,6 +465,8 @@ class Job:
                 keep, *rest = sorted(group, key=age)
                 originals.append(keep)
                 dupes += [(r, keep, "same text, different file") for r in rest]
+        originals, resaved = self._similar_photos(originals)
+        dupes += resaved
         originals = sorted((r for r in originals if not r["done"]), key=lambda r: r["name"].lower())
         dupes = [d for d in dupes if not d[0]["done"]]
 
@@ -444,6 +484,39 @@ class Job:
             self._check()
             # if the kept copy was renamed, the duplicate gets the same name, so the pair is easy to match
             self._place(rec["id"], DUP, f"{kind}: copy of {shown(keep)}", match_name=keep.get("renamed") or "")
+
+    def _look(self, rec: dict):
+        """Local reading of a photo, video or audio file, before duplicates are checked. Never raises."""
+        path = Path(rec["src"])
+        if rec["kind"] == "photo":
+            try:
+                rec["print"] = media.fingerprint(media.photo_preview(path, PREVIEW_PX))
+            except Exception:
+                rec["broken"] = True
+        elif rec["kind"] == "audio":
+            rec["info"] = media.audio_info(path)
+            rec["duration"] = rec["info"]["duration"]
+            rec["broken"] = not rec["duration"]
+        elif rec["kind"] == "video":
+            rec["broken"] = not rec["bytes"]
+
+    def _similar_photos(self, keepers: list[dict]) -> tuple[list[dict], list[tuple]]:
+        """Resized or re-saved copies of a photo. The one already sorted, else the largest file, is kept."""
+        photos = sorted((r for r in keepers if r.get("print")), key=lambda r: (not r["done"], -r["bytes"], r["name"]))
+        kept: list[dict] = []
+        dupes = []
+        for rec in photos:
+            self._check()
+            twin = next((k for k in kept if media.same_picture(k["print"], rec["print"])), None)
+            if twin:
+                dupes.append((rec, twin, "same picture, saved again"))
+            else:
+                kept.append(rec)
+        copies = {r["id"] for r, _, _ in dupes}
+        return [r for r in keepers if r["id"] not in copies], dupes
+
+    def _catch_all(self, kind: str) -> str:
+        return [c["key"] for c in self.cats if c["kind"] == kind][-1]
 
     def _keyword_map(self) -> dict[str, str]:
         """Keyword folder -> the person's own folder with a matching word (e.g. Bank_Statements -> "bank").
@@ -478,6 +551,9 @@ class Job:
                 self._bump()
             if DEMO_DELAY:
                 time.sleep(DEMO_DELAY)
+            if rec["kind"] != "document":
+                self._media_by_keywords(rec)
+                return
             folder, reason = classify_keywords.classify(Path(rec["src"]), rec["text"])
             if mapped is not None:  # into the person's own folders; marked so Claude can re-check it later
                 key = mapped.get(folder, REVIEW)
@@ -490,31 +566,116 @@ class Job:
             for f in as_completed([pool.submit(one, r) for r in originals]):
                 f.result()
 
+    def _media_by_keywords(self, rec: dict):
+        if rec.get("broken"):
+            self._place(rec["id"], REVIEW, "could not open this file")
+            return
+        key, reason = classify_keywords.classify_media(rec["name"], rec["kind"], rec.get("info"))
+        if self.keywords_fallback:  # the person's own folders: only certain matches, and Claude re-checks later
+            ok = key and self.kinds.get(key) == rec["kind"]
+            self._place(rec["id"], key if ok else REVIEW, f"keywords (Claude limit): {reason}", note=FALLBACK)
+            return
+        self._place(rec["id"], key or self._catch_all(rec["kind"]), reason)
+
+    # ---------- asking Claude ----------
+    def _listen(self, batch: list[dict]):
+        """Writes down the start of audio files whose stored details are not enough to sort them."""
+        for rec in batch:
+            if self.cancel_event.is_set() or self.no_speech:
+                return
+            if media.tags_enough(rec["info"]):
+                continue
+            with self.lock:  # the first time, this includes the model download, so say what is happening
+                before, self.phase = self.phase, "Listening to audio (first time: a 500 MB download)"
+                self._bump()
+            try:
+                rec["speech"] = media.transcribe(Path(rec["src"]))
+            except media.SpeechUnavailable as e:
+                with self.lock:
+                    if not self.no_speech:
+                        self.no_speech = True
+                        self.warnings.append("Could not listen to audio (the speech helper did not load), so audio "
+                                             f"is sorted by its details and names. {str(e)[:120]}")
+                        self._bump()
+            finally:
+                with self.lock:
+                    if not before.startswith("Listening"):
+                        self.phase = before
+                    self._bump()
+
+    def _prepare_batch(self, kind: str, batch: list[dict]) -> dict[str, list]:
+        """Slow local work done once per batch: frames of photos and videos, speech of audio."""
+        frames: dict[str, list] = {}
+        if kind == "audio":
+            self._listen(batch)
+        elif kind in SHEET_LAYOUT:
+            for rec in batch:
+                try:
+                    if kind == "photo":
+                        frames[rec["id"]] = [media.photo_preview(Path(rec["src"]), PREVIEW_PX)]
+                    else:
+                        frames[rec["id"]], rec["duration"] = media.video_frames(Path(rec["src"]), 3, PREVIEW_PX)
+                except Exception:
+                    frames[rec["id"]] = []
+        return frames
+
+    def _ask(self, kind: str, batch: list[dict], frames: dict[str, list]):
+        """One call to Claude about files of one kind."""
+        cats = [c for c in self.cats if c["kind"] == kind]
+        if kind == "document":
+            items = [{"id": r["id"], "name": r["name"], "pages": r["pages"], "text": r["text"], "path": r["src"]}
+                     for r in batch]
+            return claude_code.classify_batch(items, cats, self.model, self.rename)
+        if kind == "audio":
+            items = [{"id": r["id"], "name": r["name"], "parent": Path(r["src"]).parent.name,
+                      "speech": r.get("speech", ""), **r["info"]} for r in batch]
+            return claude_code.classify_audio(items, cats, self.model, self.rename)
+        items = [{"id": r["id"], "num": str(i + 1), "name": r["name"], "seen": bool(frames[r["id"]]),
+                  "duration": r["duration"]} for i, r in enumerate(batch)]
+        per_sheet, cols = SHEET_LAYOUT[kind]
+        pages = sheets.make_sheets([(i["num"], frames[i["id"]]) for i in items if i["seen"]],
+                                   claude_code.WORK / "sheets", per_sheet, cols)
+        try:
+            return claude_code.classify_sheets(items, pages, cats, kind, self.model, self.rename)
+        finally:
+            for p in pages:
+                p.unlink(missing_ok=True)
+
     def _label_with_claude(self, originals: list[dict]):
-        batches = [originals[i:i + BATCH] for i in range(0, len(originals), BATCH)]
+        for rec in [r for r in originals if r.get("broken")]:
+            self._check()
+            self._place(rec["id"], REVIEW, "could not open this file")
+        batches = []
+        for kind in KINDS:
+            group = [r for r in originals if r["kind"] == kind and not r.get("broken")]
+            size = SHEET_LAYOUT[kind][0] * SHEETS_PER_CALL if kind in SHEET_LAYOUT else BATCH
+            batches += [(kind, group[i:i + size]) for i in range(0, len(group), size)]
         with self.lock:
             self.batches_total = len(batches)
             self.phase = f"Claude is reading ({self.model.capitalize()}, {WORKERS} at a time)"
             self._bump()
         fatal: list[dict] = []
 
-        def one(batch: list[dict]):
+        def one(kind: str, batch: list[dict]):
             if self.cancel_event.is_set():
                 return
             with self.lock:
                 for r in batch:
                     self.in_flight[r["id"]] = {"id": r["id"], "name": r["name"]}
                 self._bump()
-            items = [{"id": r["id"], "name": r["name"], "pages": r["pages"], "text": r["text"], "path": r["src"]}
-                     for r in batch]
-            answers, why = {}, ""
+            frames = self._prepare_batch(kind, batch)
+            # a photo that cannot be drawn is not worth asking about; a video can still be judged by its name
+            asking = [r for r in batch if kind != "photo" or frames[r["id"]]]
+            answers, why = {}, "" if asking else "could not open this file"
             for attempt in range(3):
+                if not asking:
+                    break
                 if self.cancel_event.is_set():
                     return
                 if attempt:
                     time.sleep(10 * attempt)
                 try:
-                    got, tin, tout, cost = claude_code.classify_batch(items, self.cats, self.model, self.rename)
+                    got, tin, tout, cost = self._ask(kind, asking, frames)
                 except claude_code.NotInstalled as e:
                     fatal.append({"kind": "missing", "message": str(e), "resets": None})
                     self.cancel_event.set()
@@ -533,10 +694,10 @@ class Job:
                     self.cost += cost
                     self._bump()
                 answers.update(got)
-                missing = [i for i in items if i["id"] not in answers]
+                missing = [r for r in asking if r["id"] not in answers]
                 if not missing:
                     break
-                items = missing  # ask again only for the ones it skipped
+                asking = missing  # ask again only for the ones it skipped
                 why = f"{len(missing)} files were not answered"
             # place one by one so the dashboard can fly them in
             gap = min(0.06, 1.5 / max(len(batch), 1))
@@ -545,6 +706,8 @@ class Job:
                     return
                 if r["id"] in answers:
                     key, summary, new_name, score = answers[r["id"]]
+                    if key == claude_code.UNSURE:
+                        key, new_name = REVIEW, ""
                     self._place(r["id"], key, summary, new_name=new_name, name_score=score)
                 else:
                     # marked, so carrying on later asks Claude again instead of keeping it in Needs review
@@ -555,7 +718,7 @@ class Job:
                 self._bump()
 
         with ThreadPoolExecutor(WORKERS) as pool:
-            for f in as_completed([pool.submit(one, b) for b in batches]):
+            for f in as_completed([pool.submit(one, *b) for b in batches]):
                 f.result()
         if fatal:
             self.stop = fatal[0]
@@ -593,6 +756,7 @@ class Job:
                 "files": [{"src": f["src"], "bytes": f["bytes"], "mtime_ns": f.get("mtime_ns", 0),
                            "sha": f.get("sha"), "text_hash": f.get("text_hash"),
                            "folder": f["folder"], "label": self.labels.get(f["folder"], f["folder"]),
+                           "kind": self.kinds.get(f["folder"]), "duration": round(f.get("duration") or 0, 1),
                            "dest": os.path.relpath(f["dest"], self.destination), "summary": f["summary"],
                            "pages": f["pages"], "note": f["note"], "renamed": f.get("renamed", ""),
                            "name_score": f.get("name_score")} for f in rows],
@@ -616,7 +780,7 @@ class Job:
                 self.prev_meta = {k: v for k, v in data.items() if k != "files"}
                 return data.get("files", [])
             if log.exists():  # sorted by an older version: no fingerprints, so trust it if the copy is still there
-                by_label = {v: k for k, v in self.labels.items()}
+                by_label = {v: k for k, v in self.labels.items() if self.kinds.get(k, "document") == "document"}
                 with open(log, encoding="utf-8-sig") as f:
                     return [{"src": r["original_path"], "dest": r["file"], "summary": r["summary"],
                              "pages": int(r["pages"] or 0), "label": r["folder"],
@@ -663,9 +827,11 @@ class Job:
                 if key not in self.labels:
                     self.labels[key] = p.get("label") or key
                     self.extra_folders.append(key)
+                    self.kinds[key] = p.get("kind") or "document"
                 rec.update(folder=key, summary=p.get("summary", ""), dest=str(dest), pages=p.get("pages", 0),
                            note=p.get("note", ""), sha=p.get("sha"), text_hash=p.get("text_hash"), done=True,
-                           renamed=p.get("renamed", ""), name_score=p.get("name_score"))
+                           renamed=p.get("renamed", ""), name_score=p.get("name_score"),
+                           duration=rec["duration"] or p.get("duration") or 0.0)
                 if rec["renamed"] and key != DUP:
                     self.renamed += 1
                 c = self.counts.setdefault(key, {"count": 0, "bytes": 0, "recent": []})
@@ -729,7 +895,7 @@ def previous_progress(source: Path, destination: Path, recursive: bool) -> dict:
     if not done:
         return {"exists": False}
     order = [c["key"] for c in job.cats]
-    cards = lambda keys: [{"key": k, "name": labels[k], "count": counts[k]["count"], "bytes": counts[k]["bytes"],
+    cards = lambda keys: [{"key": k, "name": labels[k], "kind": job.kinds.get(k), "count": counts[k]["count"], "bytes": counts[k]["bytes"],
                            "recent": counts[k]["recent"][-RECENT_PER_CARD:]} for k in keys]
     regular = [k for k in order if k in counts] + [k for k in counts if k not in order and k not in SPECIAL]
     meta = job.prev_meta

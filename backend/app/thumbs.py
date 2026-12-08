@@ -1,10 +1,11 @@
-"""Small first-page previews for the dashboard animation. Originals are only read; previews are cached in work/thumbs."""
+"""Small previews (first page, picture or video frame) for the dashboard animation. Originals are only read; previews are cached in work/thumbs."""
 import hashlib
 import threading
 from pathlib import Path
 
 import pypdfium2 as pdfium
 
+from .media import AUDIO, PHOTO, VIDEO, photo_preview, video_frames
 from .paths import DATA
 
 CACHE = DATA / "work" / "thumbs"
@@ -14,7 +15,8 @@ _lock = threading.Lock()  # pdfium is not thread-safe
 
 # Word, Excel and CSV files are not drawn page by page: they get one coloured badge per file type.
 BADGES = {".docx": ("DOCX", (43, 87, 154)), ".doc": ("DOC", (43, 87, 154)), ".xlsx": ("XLSX", (33, 115, 70)),
-          ".xlsm": ("XLSM", (33, 115, 70)), ".xls": ("XLS", (33, 115, 70)), ".csv": ("CSV", (22, 128, 110))}
+          ".xlsm": ("XLSM", (33, 115, 70)), ".xls": ("XLS", (33, 115, 70)), ".csv": ("CSV", (22, 128, 110)),
+          **{ext: (ext[1:].upper(), (126, 58, 162)) for ext in AUDIO}}
 
 
 def badge(ext: str) -> Path | None:
@@ -35,15 +37,22 @@ def badge(ext: str) -> Path | None:
         font = ImageFont.load_default()
     tw = d.textlength(label, font=font)
     d.text(((w - tw) / 2, h - 23), label, fill="white", font=font)
+    return _save(img, out)
+
+
+def _save(img, out: Path) -> Path:
     CACHE.mkdir(parents=True, exist_ok=True)
-    tmp = out.with_suffix(".tmp")
-    img.save(tmp, "JPEG", quality=85)
-    tmp.replace(out)
+    tmp = out.with_suffix(f".{threading.get_ident()}.tmp")  # two requests may draw the same file at once
+    img.save(tmp, "JPEG", quality=70, optimize=True)
+    try:
+        tmp.replace(out)
+    except OSError:  # Windows: the other request got there first
+        tmp.unlink(missing_ok=True)
     return out
 
 
 def thumb(path: Path) -> Path | None:
-    """JPEG of page 1, made once and cached. None if the PDF can't be drawn (encrypted, broken)."""
+    """JPEG of page 1, the picture or a video frame, made once and cached. None if it can't be drawn."""
     if path.suffix.lower() in BADGES:
         try:
             return badge(path.suffix.lower())
@@ -57,6 +66,13 @@ def thumb(path: Path) -> Path | None:
     out = CACHE / f"{key}.jpg"
     if out.exists():
         return out
+    ext = path.suffix.lower()
+    if ext in PHOTO or ext in VIDEO:
+        try:
+            img = photo_preview(path, WIDTH) if ext in PHOTO else video_frames(path, 1, WIDTH)[0][0]
+            return _save(img, out)
+        except Exception:
+            return None
     with _lock:
         if out.exists():
             return out
@@ -71,8 +87,4 @@ def thumb(path: Path) -> Path | None:
                 pdf.close()
         except Exception:
             return None
-        CACHE.mkdir(parents=True, exist_ok=True)
-        tmp = out.with_suffix(".tmp")
-        img.save(tmp, "JPEG", quality=70, optimize=True)
-        tmp.replace(out)
-        return out
+        return _save(img, out)

@@ -48,6 +48,9 @@ def main():
         "--collect-submodules", "uvicorn",
         "--collect-all", "pypdfium2", "--collect-all", "pypdfium2_raw",
         "--collect-data", "docx",
+        # photos, videos and audio: these carry their own libraries and data files
+        "--collect-all", "av", "--collect-all", "pillow_heif",
+        "--collect-all", "faster_whisper", "--collect-all", "ctranslate2", "--collect-all", "onnxruntime",
         "--exclude-module", "tkinter",
     ]
     if mac:

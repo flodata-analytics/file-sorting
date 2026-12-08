@@ -3,7 +3,7 @@ import { LayoutGroup, motion } from "motion/react";
 import { AlertTriangle, FolderOpen, Hourglass, Moon, Sun, Trash2 } from "lucide-react";
 import ConfigPanel from "./components/ConfigPanel.jsx";
 import StatsRow from "./components/StatsRow.jsx";
-import CategoryCard from "./components/CategoryCard.jsx";
+import FolderGrid from "./components/FolderGrid.jsx";
 import Globe from "./components/Globe.jsx";
 import FoldersModal from "./components/FoldersModal.jsx";
 import FolderModal from "./components/FolderModal.jsx";
@@ -200,11 +200,14 @@ export default function App() {
   const openDest = () => destination && api("/open", { method: "POST", body: { path: destination } }).catch((e) => notify(e.message));
 
   // every folder gets a card from the start (empty ones dashed, like Duplicates), in the folder-list order
-  const empty = (key, name) => ({ key, name, count: 0, bytes: 0, recent: [] });
-  const plan = live ? live.all_folders.map((f) => [f.key, f.name])
-    : (cfg.mode === "claude" ? categories : keywordFolders).map((c) => [c.key, c.label]);
+  const empty = (key, name, kind) => ({ key, name, kind, count: 0, bytes: 0, recent: [] });
+  // photo, video and audio folders show only when the chosen folder has such files
+  const hasKind = (kind) => (source?.exists && source.count ? !!source.kinds?.[kind || "document"] : (kind || "document") === "document");
+  const plan = live ? live.all_folders.map((f) => [f.key, f.name, f.kind])
+    : (cfg.mode === "claude" ? categories : keywordFolders).map((c) => [c.key, c.label, c.kind]);
   const used = new Map((view?.categories ?? []).map((c) => [c.key, c]));
-  const regular = [...plan.map(([k, name]) => used.get(k) ?? empty(k, name)),
+  const regular = [...plan.filter(([k, , kind]) => used.has(k) || hasKind(kind))
+                          .map(([k, name, kind]) => used.get(k) ?? empty(k, name, kind)),
                    ...(view?.categories ?? []).filter((c) => !plan.some(([k]) => k === c.key))];
   const special = view?.special ?? [
     { key: "_duplicates", name: "Duplicates", count: 0, bytes: 0, recent: [] },
@@ -268,60 +271,46 @@ export default function App() {
         running={running} busy={busy} canRemove={canRemove || !!previous}
         resumeLeft={!live && previous ? previous.left : null}
         onStart={start} onStop={stop} onRemove={() => setAskRemove(true)} onBrowse={browse}
-        onEditFolders={() => setEditing(true)}
+        onEditFolders={() => setEditing(true)} hasKind={hasKind}
       />
+
+      {live?.warnings?.filter((w) => !w.startsWith("Carrying on")).map((w) => (
+        <p key={w} className="flex items-center gap-2 rounded-lg bg-amber-50 px-3 py-2 text-[12px] text-amber-800 dark:bg-amber-500/10 dark:text-amber-300">
+          <AlertTriangle size={13} className="shrink-0" /> {w}
+        </p>
+      ))}
 
       <StatsRow source={source} job={view} onRenamed={live ? () => setShowRenamed(true) : undefined} />
 
       <LayoutGroup>
-        <div className="grid flex-1 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(360px,460px)_280px]">
-          <section>
-            <div className="mb-2 flex justify-between px-1">
-              <span className="label">Folders {live?.status === "done" && "· click one to see every file"}</span>
-              <span className="label num">{n(view?.sorted ?? 0)}</span>
-            </div>
-            {regular.length ? (
-              <>
-                <div className="grid grid-cols-[repeat(auto-fill,minmax(210px,1fr))] items-start gap-3">
-                  {regular.map((c) => <CategoryCard key={c.key} cat={c} tone={c.count ? "default" : "special"} onOpen={live ? setOpenFolder : undefined} flying={flying} jobId={live?.id} />)}
-                </div>
-                {!view && (
-                  <p className="mt-2.5 px-1 text-[11px] text-zinc-500">
-                    {cfg.mode === "claude"
-                      ? "Claude reads each file, picks one of these folders and writes a one-line summary."
-                      : "Keyword mode always uses these fixed folders."}
-                  </p>
-                )}
-              </>
-            ) : (
-              <div className="grid h-48 place-items-center rounded-xl border border-dashed border-zinc-200 text-center text-[12.5px] text-zinc-400 dark:border-zinc-800">
-                <div>
-                  Folders fill up here as files are sorted.
-                  <br />
-                  {cfg.mode === "claude"
-                    ? "Claude reads each file, picks a folder and writes a one-line summary."
-                    : "Keyword mode uses 12 fixed folders (invoices, resumes, maps, government notices…)."}
-                </div>
-              </div>
-            )}
-          </section>
+        <Globe job={live} idleCount={!source?.exists ? 0 : previous ? previous.left : (cfg.limit ? Math.min(cfg.limit, source.count) : source.count)} previews={previews} setHidden={setFlying} pending={flying.size} />
 
-          <Globe job={live} idleCount={!source?.exists ? 0 : previous ? previous.left : (cfg.limit ? Math.min(cfg.limit, source.count) : source.count)} previews={previews} setHidden={setFlying} pending={flying.size} />
-
-          <section>
-            <div className="mb-2 flex justify-between px-1">
-              <span className="label">Set aside</span>
-              <span className="label num">{n((view?.duplicates ?? 0) + (view?.review ?? 0))}</span>
-            </div>
-            <div className="flex flex-col gap-3">
-              {special.map((c) => <CategoryCard key={c.key} cat={c} tone="special" onOpen={live ? setOpenFolder : undefined} flying={flying} jobId={live?.id} />)}
-              <p className="px-1 text-[11px] leading-relaxed text-zinc-500">
-                <b>Duplicates</b>: identical files, or the same text saved again. The oldest copy is sorted normally.
-                <br />
-                <b>Needs review</b>: files Claude couldn't label.
+        {regular.length ? (
+          <div>
+            <FolderGrid collapsible title={`Folders${live?.status === "done" ? " · click one to see every file" : ""}`}
+              total={view?.sorted ?? 0} cards={regular} onOpen={live ? setOpenFolder : undefined} flying={flying} jobId={live?.id} />
+            {!view && (
+              <p className="mt-2.5 px-1 text-[11px] text-zinc-500">
+                {cfg.mode === "claude"
+                  ? "Claude reads each file, picks one of these folders and writes a one-line summary."
+                  : "Keyword mode always uses these fixed folders."}
               </p>
-            </div>
-          </section>
+            )}
+          </div>
+        ) : (
+          <div className="grid h-32 place-items-center rounded-xl border border-dashed border-zinc-200 text-center text-[12.5px] text-zinc-400 dark:border-zinc-800">
+            Folders fill up here as files are sorted.
+          </div>
+        )}
+
+        <div>
+          <FolderGrid title="Set aside" tone="special" total={(view?.duplicates ?? 0) + (view?.review ?? 0)}
+            cards={special} onOpen={live ? setOpenFolder : undefined} flying={flying} jobId={live?.id} />
+          <p className="mt-2.5 px-1 text-[11px] leading-relaxed text-zinc-500">
+            <b>Duplicates</b>: identical files, the same text saved again, or the same picture resized. One copy is sorted normally.
+            <br />
+            <b>Needs review</b>: files Claude couldn't label.
+          </p>
         </div>
       </LayoutGroup>
 

@@ -2,8 +2,9 @@
 
 *Powered by Claude*
 
-Point it at a folder of PDFs. Claude reads every file, sorts copies into folders, writes a one-line summary
-of each, finds duplicates, and you watch it happen on a live dashboard on your own computer.
+Point it at a folder of documents, photos, videos and audio. Claude looks at every file, sorts copies into
+folders, writes a one-line summary of each, finds duplicates, and you watch it happen on a live dashboard on
+your own computer.
 
 Built on the same idea as [claude-photo-sorter](https://github.com/kairothq/claude-photo-sorter): it runs
 **Claude Code in the background on your own Claude plan, so no API key is needed.**
@@ -50,7 +51,9 @@ cd file-sorting
 ```
 .\start.bat
 ```
-The dashboard opens at http://localhost:5173. Pick your **PDF folder**, then **Start sorting**.
+The dashboard opens at http://localhost:5173. Pick your **folder**, then **Start sorting**.
+
+**After downloading a newer version:** run `.\setup.bat` once more.
 
 **Next time:** just double-click `start.bat` in the `file-sorting` folder. It runs hidden in the background
 (no black windows) and opens the dashboard. To stop it, double-click `stop.bat`.
@@ -84,18 +87,38 @@ The app keeps your folder list and its log in `%LOCALAPPDATA%\Sortify`
 | **Remove sorted copies** | Deletes the copies (your originals are untouched), so you can sort again. |
 | ☀ / ☾ | Light or dark. |
 
+## Files it sorts
+
+| Type | Files | How it is read |
+|---|---|---|
+| Documents | PDF, Word, Excel, CSV | the text; scanned PDFs are looked at |
+| Photos | JPG, PNG, HEIC, WEBP, GIF, BMP, TIFF | small previews, many on one sheet |
+| Videos | MP4, MOV, M4V, 3GP, AVI, MKV, WEBM | 3 frames from each |
+| Audio | MP3, M4A, WAV, AAC, FLAC, OGG, OPUS | stored details and name; if those are not enough, the first minute of speech |
+
+Claude cannot hear audio. When a file has no artist and album or genre, your computer writes down what is said
+in its first 60 seconds and Claude reads that. The first time, this downloads a speech helper (about 500 MB).
+The audio itself never leaves your computer; the written words go to Claude, like document text does.
+
+Photos go to `<destination>\Photos\<Folder>`, videos to `Videos\`, audio to `Audio\`. Documents stay as before.
+A photo that was only resized or saved again counts as a duplicate. Videos and audio must be exact copies, so
+two singers' versions of one song are both kept.
+
+**Keywords (free)** mode cannot see or hear: photos, videos and audio are sorted by name and stored details only.
+
 ## How it works
 
-1. **Read**: extracts the text of the first 3 pages of each PDF and fingerprints the file. Originals are only read.
+1. **Read**: extracts the text of the first 3 pages of each document, previews each photo, reads audio details,
+   and fingerprints every file. Originals are only read.
 2. **Duplicates**: identical files, and files with exactly the same text (re-saved or re-exported copies).
    The oldest copy is sorted normally; the others go to `_Duplicates`.
 3. **Label**: runs `claude -p` (Claude Code, headless) with 25 files per call, 4 calls at a time. Claude picks a
    folder and writes a summary for each file. Scanned PDFs (no text) are opened by Claude with its Read tool.
    Token use is shown live; it counts against your Claude plan's usage limits, not a bill.
 4. **Copy**: copies each file into `<destination>\<Folder>\`. Default destination: `<your folder> (sorted)`, next
-   to your PDF folder. `sorted.csv` lists every file, its folder, summary and original path.
+   to your folder. `sorted.csv` lists every file, its folder, summary and original path.
 
-**Your original PDFs are never moved, renamed or deleted.**
+**Your original files are never moved, renamed or deleted.**
 
 Settings (environment variables): `CLAUDE_MODEL` (default `sonnet`), `CLAUDE_WORKERS` (default 4),
 `SORTER_BATCH` (files per call, default 25).

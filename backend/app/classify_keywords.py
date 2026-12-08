@@ -94,3 +94,27 @@ def classify(path: Path, text: str) -> tuple[str, str]:
     if top < MIN_SCORE or top == second:
         return REVIEW, "no category matched clearly"
     return best, f"matched {best.replace('_', ' ').lower()} keywords"
+
+
+def classify_media(name: str, kind: str, info: dict | None = None) -> tuple[str | None, str]:
+    """Photos, videos and audio without Claude: file name and stored details only.
+    Returns (default folder key, reason), or (None, reason) for the kind's catch-all folder."""
+    words = " " + re.sub(r"[_\-.()]+", " ", Path(name).stem).lower() + " "
+    screen = re.search(r"screen ?shot|screen ?record", words)
+    if kind == "photo":
+        return ("p_screenshots", "screenshot by its name") if screen else (None, "keywords cannot see pictures")
+    if kind == "video":
+        return ("v_screen", "screen recording by its name") if screen else (None, "keywords cannot see videos")
+    info = info or {}
+    genre = info.get("genre", "").lower()
+    if re.search(r" call |call ?rec", words):
+        return "a_calls", "call recording by its name"
+    if re.search(r"podcast|audio ?book", genre + words):
+        return "a_podcasts", "podcast or audiobook by its details"
+    if re.search(r"lecture|lesson| class |seminar|meeting|interview", words):
+        return "a_lectures", "talk by its name"
+    if re.search(r"^ ptt |^ aud \d|voice|whatsapp (audio|ptt)", words) or name.lower().endswith(".opus"):
+        return "a_voice", "voice note by its name"
+    if info.get("artist") or info.get("album"):
+        return "a_music", "has artist or album details"
+    return None, "no helpful name or details"
