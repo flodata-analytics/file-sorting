@@ -12,12 +12,15 @@ Built on the same idea as [claude-photo-sorter](https://github.com/kairothq/clau
 ```
 backend/     FastAPI (Python): scan, duplicates, Claude Code labelling, copying
 frontend/    React + Tailwind dashboard (Vite)
+desktop/     PyInstaller build scripts for Sortify.exe / Sortify.app
 sort_pdfs.py the original command-line keyword sorter (still works on its own)
 ```
 
-## Run it for the first time (on any Windows computer)
+## Running guide (from source)
 
-Open **Command Prompt** or **PowerShell** (press Windows key, type `cmd`, press Enter) and type these one by one.
+### First-time setup (Windows)
+
+Open **Command Prompt** or **PowerShell** (press Windows key, type `cmd`, press Enter) and run these steps:
 
 **1. Install the tools** (skip any you already have)
 ```
@@ -59,48 +62,55 @@ The dashboard opens at http://localhost:5173. Pick your **folder**, then **Start
 (no black windows) and opens the dashboard. To stop it, double-click `stop.bat`.
 If something goes wrong, the `logs` folder has its messages.
 
-## The app (no start.bat or stop.bat)
+### Running manually (for development)
 
-Sortify can also be built as an app that opens in its own window. Close the window to stop it.
+- **Backend:** from `backend/`, run `.venv\Scripts\python -m uvicorn app.main:app --port 8000` (add `--reload` while editing Python files).
+- **Frontend:** from `frontend/`, run `npm run dev` and open http://localhost:5173.
+- **Desktop window from source:** build the frontend (`npm run build` in `frontend/`), then run `backend\.venv\Scripts\python backend\desktop.py`.
+- **Tests:** run `pytest backend\tests -q` from the project root.
 
-- **Windows:** double-click `build_exe.bat`. The app appears as `release\Sortify.exe`.
-- **Mac:** on the GitHub page, open **Actions > Build desktop app > Run workflow**. Download the zip for your
-  Mac (Apple chip or Intel) from the bottom of the finished run.
+## Build guide (desktop app)
 
-Whoever uses the app does not need Python or Node.js. For sorting with Claude they still need
-[Claude Code](https://claude.com/claude-code) installed and signed in; keyword sorting works without it.
+Sortify can be packaged as a standalone desktop app that opens in its own window (no terminal, no `start.bat` or `stop.bat`—just close the window to stop it).
+
+- **Windows (`release\Sortify.exe`):** double-click `build_exe.bat` (or run `python desktop/build.py` in a Python environment with `backend/requirements.txt` and `desktop/requirements.txt` installed, plus Node.js for the frontend build).
+- **Mac (`release\Sortify-mac-<chip>.zip`):** run `python desktop/build.py` on a Mac, or on the GitHub page open **Actions > Build desktop app > Run workflow** and download the artifact for Apple Silicon or Intel.
+
+Whoever uses the built app does not need Python or Node.js. For sorting with Claude they still need
+[Claude Code](https://claude.com/claude-code) installed and signed in; **Keywords (free)** mode works without it.
 
 The app is not code-signed, so the first launch shows a warning. Windows: **More info > Run anyway**.
 Mac: try to open it, then **System Settings > Privacy & Security > Open Anyway**.
 
-The app keeps your folder list and its log in `%LOCALAPPDATA%\Sortify`
+The packaged app keeps your folder list, logs, cached thumbnails, and downloaded speech model in `%LOCALAPPDATA%\Sortify`
 (Mac: `~/Library/Application Support/Sortify`).
 
-## The dashboard  (dummy)
+## The dashboard
 
 | | |
 |---|---|
-| **Edit folders** | See and change the folder list. Each folder has a *rule* that Claude reads to decide. **Suggest folders** lets Claude look at a sample of your files and propose folders, by document type or by client / project. |
-| **Engine** | **Claude (your plan)**: reads every PDF, including scanned ones. **Keywords (free)**: 12 fixed folders, offline. |
-| **Try 50 files first** | Sort a random 50 to check the folders before doing everything. |
-| **Click a folder** | Every file with Claude's summary. Open a PDF, or **Move to** another folder if it's wrong. |
-| **Remove sorted copies** | Deletes the copies (your originals are untouched), so you can sort again. |
-| ☀ / ☾ | Light or dark. |
+| **Edit folders** | See and edit your folder list across **Documents**, **Photos**, **Videos**, and **Audio**. Each folder has a *rule* that Claude reads to decide. **Suggest folders** (at the top of the modal) samples your files across all present types and proposes folders in one click—grouped by document type or by client / project. |
+| **Engine & Model** | **Claude (your plan)** with **Haiku**, **Sonnet**, or **Opus** (each showing cost/speed/accuracy tags). **Keywords (free)** sorts offline using fixed folders. |
+| **Options** | **Rename unclear file names** (renames sorted copies only; originals stay untouched), **Try 50 files first** (test on a 50-file sample), and **Include subfolders**. |
+| **File types** | Checkboxes for **Documents**, **Photos**, **Videos**, and **Audio** with all supported extensions listed. Unchecked types are ignored; if you sort one type now and all types later, already-sorted files are skipped automatically. |
+| **Click a folder** | Inspect every sorted file with Claude's summary, open a file, or **Move to** another folder of the same type. |
+| **Remove sorted copies** | Deletes the sorted copies and `sorted.csv` (your originals are untouched), so you can sort again. |
+| ☀ / ☾ | Light or dark theme. |
 
 ## Files it sorts
 
 | Type | Files | How it is read |
 |---|---|---|
-| Documents | PDF, Word, Excel, CSV | the text; scanned PDFs are looked at |
-| Photos | JPG, PNG, HEIC, WEBP, GIF, BMP, TIFF | small previews, many on one sheet |
-| Videos | MP4, MOV, M4V, 3GP, AVI, MKV, WEBM | 3 frames from each |
-| Audio | MP3, M4A, WAV, AAC, FLAC, OGG, OPUS | stored details and name; if those are not enough, the first minute of speech |
+| Documents | `.pdf`, `.docx`, `.doc`, `.pptx`, `.pptm`, `.ppt`, `.xlsx`, `.xlsm`, `.xls`, `.csv` | extracted text (first 3 pages for PDFs, slides for PowerPoint, first 5 sheets / 80 rows for Excel); scanned PDFs are opened by Claude directly |
+| Photos | `.jpg`, `.jpeg`, `.png`, `.heic`, `.heif`, `.webp`, `.gif`, `.bmp`, `.tif`, `.tiff` | small previews packed onto numbered contact sheets |
+| Videos | `.mp4`, `.mov`, `.m4v`, `.3gp`, `.avi`, `.mkv`, `.webm` | 3 frames (start, middle, end) packed onto numbered contact sheets |
+| Audio | `.mp3`, `.m4a`, `.wav`, `.aac`, `.flac`, `.ogg`, `.opus` | stored tags and name; if those are not enough, the first 60 seconds of speech |
 
-Claude cannot hear audio. When a file has no artist and album or genre, your computer writes down what is said
-in its first 60 seconds and Claude reads that. The first time, this downloads a speech helper (about 500 MB).
-The audio itself never leaves your computer; the written words go to Claude, like document text does.
+Claude cannot hear audio. When a file has no artist and album or genre, your computer transcribes what is said
+in its first 60 seconds using a local Whisper model (`small`). The first time only, this downloads the model (about 500 MB) into `models/`; every future run loads it directly from disk with no re-download.
+The audio itself never leaves your computer; only the transcribed text goes to Claude.
 
-Photos go to `<destination>\Photos\<Folder>`, videos to `Videos\`, audio to `Audio\`. Documents stay as before.
+Sorted copies are grouped into `<destination>\Documents\<Folder>`, `<destination>\Photos\<Folder>`, `<destination>\Videos\<Folder>`, and `<destination>\Audio\<Folder>`, with `_Duplicates\` and `_Needs_Review\` at the top level.
 A photo that was only resized or saved again counts as a duplicate. Videos and audio must be exact copies, so
 two singers' versions of one song are both kept.
 
@@ -108,15 +118,15 @@ two singers' versions of one song are both kept.
 
 ## How it works
 
-1. **Read**: extracts the text of the first 3 pages of each document, previews each photo, reads audio details,
-   and fingerprints every file. Originals are only read.
-2. **Duplicates**: identical files, and files with exactly the same text (re-saved or re-exported copies).
+1. **Read**: extracts text from documents, previews photos/videos, reads audio details (and transcribes untagged audio locally),
+   and fingerprints every file. Originals are only read. Preview thumbnails for the globe/dashboard are cleared automatically whenever you start a new sort.
+2. **Duplicates**: identical files, files with identical text, and resized/re-saved photos.
    The oldest copy is sorted normally; the others go to `_Duplicates`.
-3. **Label**: runs `claude -p` (Claude Code, headless) with 25 files per call, 4 calls at a time. Claude picks a
-   folder and writes a summary for each file. Scanned PDFs (no text) are opened by Claude with its Read tool.
+3. **Label**: runs `claude -p` (Claude Code, headless) with 25 documents/audio (or 32 photos / 24 videos on contact sheets) per call, 4 calls at a time. Claude picks a
+   folder from your list and writes a summary for each file. Scanned PDFs (no text) are opened by Claude with its Read tool.
    Token use is shown live; it counts against your Claude plan's usage limits, not a bill.
-4. **Copy**: copies each file into `<destination>\<Folder>\`. Default destination: `<your folder> (sorted)`, next
-   to your folder. `sorted.csv` lists every file, its folder, summary and original path.
+4. **Copy**: copies each file into `<destination>\<Type>\<Folder>\`. Default destination: `<your folder> (sorted)`, next
+   to your folder. `sorted.csv` and `sorter-progress.json` track every sorted copy so stopped or partial runs can resume cleanly.
 
 **Your original files are never moved, renamed or deleted.**
 

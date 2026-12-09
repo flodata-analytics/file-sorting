@@ -8,5 +8,7 @@ openpyxl>=3.1
 xlrd>=2.0
 av>=14
 mutagen>=1.47
+numpy>=1.26
 faster-whisper>=1.1
 pillow-heif>=0.18
+pywebview>=5.4
