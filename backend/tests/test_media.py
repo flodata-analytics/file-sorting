@@ -92,3 +92,83 @@ def test_iphone_photo_can_be_read(folder):
     p = folder / "IMG_1.heic"
     picture(3).save(p)
     assert max(media.photo_preview(p, 128).size) == 128
+
+
+def test_powerpoint_documents_are_supported_and_readable(folder):
+    import zipfile
+    from app import pdf_utils, thumbs
+
+    pptx = folder / "deck.pptx"
+    slide_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"'
+        ' xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+        '<p:cSld><p:spTree><p:sp><p:txBody>'
+        '<a:p><a:r><a:t>Quarterly </a:t></a:r><a:r><a:t>Review</a:t></a:r></a:p>'
+        '<a:p><a:r><a:t>Revenue grew 20%</a:t></a:r></a:p>'
+        '</p:txBody></p:sp></p:spTree></p:cSld></p:sld>'
+    )
+    with zipfile.ZipFile(pptx, "w") as zf:
+        zf.writestr("ppt/slides/slide1.xml", slide_xml)
+        zf.writestr("ppt/slides/slide2.xml", slide_xml.replace("Quarterly ", "Annual "))
+
+    ppt = folder / "legacy.ppt"
+    ppt.write_bytes(b"\x00\x01" + "Project Kickoff Presentation".encode("utf-16-le") + b"\x00\x00")
+
+    for p in (pptx, ppt):
+        assert media.kind_of(p) == "document"
+        assert p.suffix in media.SUPPORTED
+        assert thumbs.thumb(p).is_file()
+
+    text, pages = pdf_utils.read_file(pptx)
+    assert pages == 2
+    assert "Quarterly Review" in text and "Revenue grew 20%" in text and "Annual Review" in text
+
+    ppt_text, ppt_pages = pdf_utils.read_file(ppt)
+    assert ppt_pages == 1
+    assert "Project Kickoff Presentation" in ppt_text
+
+
+def test_speech_model_loads_locally_when_cached_and_only_downloads_when_missing(folder, monkeypatch):
+    import sys
+    import types
+
+    calls = []
+
+    class FakeSeg:
+        text = "hello world"
+
+    class FakeWhisper:
+        def __init__(self, name, **kw):
+            calls.append((name, kw.get("local_files_only")))
+            if kw.get("local_files_only") and not (
+                media.DATA / "models" / "models--Systran--faster-whisper-small" / "snapshots" / "rev1" / "model.bin"
+            ).exists():
+                raise FileNotFoundError("not cached")
+
+        def transcribe(self, audio, **kw):
+            return [FakeSeg()], None
+
+    monkeypatch.setitem(sys.modules, "faster_whisper", types.SimpleNamespace(WhisperModel=FakeWhisper))
+    monkeypatch.setattr(media, "DATA", folder)
+    monkeypatch.setattr(media, "_speech_model", None)
+
+    wav = make_audio(folder / "note.wav", freq=300)
+    assert not media.speech_model_cached()
+    assert media.transcribe(wav) == "hello world"
+    assert calls == [("small", True), ("small", False)]  # tried local first, downloaded once
+
+    # Second call in same session reuses in-memory model
+    assert media.speech_model_cached()
+    assert media.transcribe(wav) == "hello world"
+    assert len(calls) == 2
+
+    # Simulate restart with cached model.bin on disk: loads local_files_only=True with zero download
+    snap = folder / "models" / "models--Systran--faster-whisper-small" / "snapshots" / "rev1"
+    snap.mkdir(parents=True)
+    (snap / "model.bin").write_bytes(b"weights")
+    monkeypatch.setattr(media, "_speech_model", None)
+    calls.clear()
+    assert media.speech_model_cached()
+    assert media.transcribe(wav) == "hello world"
+    assert calls == [("small", True)]

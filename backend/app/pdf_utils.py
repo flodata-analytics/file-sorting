@@ -1,14 +1,16 @@
-"""Small helpers for reading documents (PDF, Word, Excel, CSV). Originals are only ever read."""
+"""Small helpers for reading documents (PDF, Word, PowerPoint, Excel, CSV). Originals are only ever read."""
 import csv
 import hashlib
 import io
 import re
+import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 
 from pypdf import PdfReader
 
 # Document types. Photo, video and audio types are in media.py. Anything else in the folder is left alone.
-SUPPORTED = {".pdf", ".docx", ".doc", ".xlsx", ".xlsm", ".xls", ".csv"}
+SUPPORTED = {".pdf", ".docx", ".doc", ".pptx", ".pptm", ".ppt", ".xlsx", ".xlsm", ".xls", ".csv"}
 MAX_CHARS = 6000  # enough to judge a document; Claude sees at most 1500 of it anyway
 
 
@@ -132,9 +134,40 @@ def read_csv(path: Path, _max_pages: int) -> tuple[str, int]:
 _DOC_RUN = re.compile(r"[\w][\w .,:;/&@#%()'\"₹$€£+\-]{3,}")
 
 
-def read_doc(path: Path, _max_pages: int) -> tuple[str, int]:
-    """Old Word (.doc, 1997-2003). No Word needed: pulls readable text runs out of the file.
-    Word stores this text either as 2-byte (UTF-16) or 1-byte characters, so both are tried."""
+_SLIDE_RE = re.compile(r"^ppt/slides/slide(\d+)\.xml$")
+
+
+def read_pptx(path: Path, _max_pages: int) -> tuple[str, int]:
+    """PowerPoint (.pptx/.pptm). Reads slide text directly from the presentation XML."""
+    with zipfile.ZipFile(path) as zf:
+        slides = sorted(
+            ((int(m.group(1)), name) for name in zf.namelist() if (m := _SLIDE_RE.match(name))),
+            key=lambda item: item[0],
+        )
+        if not slides:
+            return "", 0
+        lines, size = [], 0
+        for num, name in slides:
+            root = ET.fromstring(zf.read(name))
+            slide_lines = []
+            for p in root.iter():
+                if not p.tag.endswith("}p"):
+                    continue
+                text = "".join(t.text for t in p.iter() if t.tag.endswith("}t") and t.text).strip()
+                if text:
+                    slide_lines.append(text)
+            if slide_lines:
+                lines.append(f"[Slide {num}]")
+                lines.extend(slide_lines)
+                size += sum(len(s) for s in slide_lines)
+            if size > MAX_CHARS:
+                break
+        return "\n".join(lines), len(slides)
+
+
+def _read_legacy_office(path: Path) -> tuple[str, int]:
+    """Old Word/PowerPoint (.doc/.ppt, 1997-2003). Pulls readable text runs out of the binary file.
+    Office stores this text either as 2-byte (UTF-16) or 1-byte characters, so both are tried."""
     raw = path.open("rb").read(4 * 1024 * 1024)
     found = []
     for chunk in (raw.decode("utf-16-le", "ignore"), raw[1:].decode("utf-16-le", "ignore"), raw.decode("cp1252", "ignore")):
@@ -144,8 +177,18 @@ def read_doc(path: Path, _max_pages: int) -> tuple[str, int]:
     return "\n".join(best), 1
 
 
-_READERS = {".pdf": read_pdf, ".docx": read_docx, ".doc": read_doc, ".xlsx": read_xlsx, ".xlsm": read_xlsx,
-            ".xls": read_xls, ".csv": read_csv}
+def read_doc(path: Path, _max_pages: int) -> tuple[str, int]:
+    """Old Word (.doc, 1997-2003)."""
+    return _read_legacy_office(path)
+
+
+def read_ppt(path: Path, _max_pages: int) -> tuple[str, int]:
+    """Old PowerPoint (.ppt, 1997-2003)."""
+    return _read_legacy_office(path)
+
+
+_READERS = {".pdf": read_pdf, ".docx": read_docx, ".doc": read_doc, ".pptx": read_pptx, ".pptm": read_pptx,
+            ".ppt": read_ppt, ".xlsx": read_xlsx, ".xlsm": read_xlsx, ".xls": read_xls, ".csv": read_csv}
 
 
 def squash(text: str) -> str:

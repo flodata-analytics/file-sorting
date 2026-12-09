@@ -34,7 +34,7 @@ DEMO_DELAY = float(os.environ.get("SORTER_DEMO_DELAY", "0") or 0)  # keyword mod
 SHEET_LAYOUT = {"photo": (16, 4), "video": (12, 2)}  # (cells per sheet, columns)
 SHEETS_PER_CALL = 2
 PREVIEW_PX = 384
-KIND_DIRS = {"photo": "Photos", "video": "Videos", "audio": "Audio"}  # documents sit at the top, as before
+KIND_DIRS = {"document": "Documents", "photo": "Photos", "video": "Videos", "audio": "Audio"}
 KINDS = ("document", *MEDIA_KINDS)
 
 DUP, REVIEW = "_duplicates", "_review"
@@ -158,22 +158,30 @@ def unique_dest(dest: Path) -> Path:
 
 
 def suggest(source: Path, recursive: bool, group_by: str, model: str = claude_code.MODEL) -> dict:
-    """Ask Claude to propose folders from a random sample of up to 60 files."""
-    files = [p for p in list_files(source, recursive, default_destination(source)) if kind_of(p) == "document"]
-    sample = random.Random(7).sample(files, min(60, len(files)))
+    """Ask Claude to propose folders from a random sample of files across all present types."""
+    all_files = list_files(source, recursive, default_destination(source))
+    rng = random.Random(7)
+    doc_files = [p for p in all_files if kind_of(p) == "document"]
+    sample = rng.sample(doc_files, min(60, len(doc_files)))
     items = []
     for i, p in enumerate(sample):
         text, pages = read_file(p, max_pages=1)
         items.append({"id": str(i), "name": p.name, "pages": pages, "text": squash(text), "path": str(p)})
-    if not any(i["text"] for i in items):
-        raise ValueError("None of the sampled files has readable text, so there is nothing to suggest from.")
-    folders, tin, tout, cost = claude_code.suggest_folders(items, group_by, model)
+    media_samples: dict[str, list[str]] = {}
+    for k in MEDIA_KINDS:
+        k_files = [p for p in all_files if kind_of(p) == k]
+        if k_files:
+            chosen = rng.sample(k_files, min(25, len(k_files)))
+            media_samples[k] = [p.name for p in chosen]
+    if not any(i["text"] for i in items) and not media_samples:
+        raise ValueError("None of the sampled files has readable text or media, so there is nothing to suggest from.")
+    folders, tin, tout, cost = claude_code.suggest_folders(items, group_by, model, media_samples=media_samples)
     folders = clean_categories(folders)
-    if folders[-1]["key"] != "other":
-        folders = [f for f in folders if f["key"] != "other"] + [
-            {"key": "other", "label": "Other", "rule": "anything that fits none of the folders above",
-             "kind": "document"}]
-    return {"folders": folders, "sampled": len(items), "tokens_in": tin, "tokens_out": tout, "cost_usd": cost}
+    if any(i["text"] for i in items) and not any(f["kind"] == "document" and f["key"] == "other" for f in folders):
+        folders.append({"key": "other", "label": "Other", "rule": "anything that fits none of the folders above",
+                        "kind": "document"})
+    sampled = len(items) + sum(len(v) for v in media_samples.values())
+    return {"folders": folders, "sampled": sampled, "tokens_in": tin, "tokens_out": tout, "cost_usd": cost}
 
 
 # ---------------------------------------------------------------- the job
@@ -185,7 +193,8 @@ def shown(rec: dict) -> str:
 
 class Job:
     def __init__(self, source: Path, destination: Path, mode: str, recursive: bool, limit: int = 0,
-                 model: str = claude_code.MODEL, rename: bool = False, keywords_fallback: bool = False):
+                 model: str = claude_code.MODEL, rename: bool = False, keywords_fallback: bool = False,
+                 kinds: list[str] | tuple[str, ...] | set[str] | None = None):
         self.id = uuid.uuid4().hex[:10]
         self.source, self.destination = source, destination
         self.mode, self.recursive, self.limit, self.model = mode, recursive, limit, model
@@ -193,6 +202,13 @@ class Job:
         self.renamed = 0
         # "finish the rest with keywords": Claude's folders, but keyword rules decide (after a plan limit)
         self.keywords_fallback = keywords_fallback and mode == "claude"
+        if kinds is None:
+            self.selected_kinds = KINDS
+        else:
+            wanted = set(kinds)
+            self.selected_kinds = tuple(k for k in KINDS if k in wanted)
+            if not self.selected_kinds:
+                raise ValueError("Select at least one file type to sort.")
         self.stop: dict | None = None  # why the run stopped early: {"kind", "message", "resets"} (for the pop-up)
         self.cats = load_categories() if mode == "claude" else keyword_folders()
         self.kinds = {c["key"]: c["kind"] for c in self.cats}  # folder key -> what it holds
@@ -217,6 +233,7 @@ class Job:
         self.resumed = 0
         self.save_lock = threading.Lock()
         self.prev_meta: dict = {}  # totals saved by an earlier run into this sorted folder (tokens…)
+        self.preserved_prev: list[dict] = []  # already-sorted entries of other file types, kept across partial runs
         self.last_save = 0.0
         self.started = time.time()
         self.finished: float | None = None
@@ -327,7 +344,7 @@ class Job:
             dest = unique_dest(self.folder_dir(to) / Path(rec["dest"]).name)
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(src), str(dest))
-            for parent in (src.parent, src.parent.parent):  # also an emptied Photos / Videos / Audio
+            for parent in (src.parent, src.parent.parent):  # also an emptied Documents / Photos / Videos / Audio
                 if parent != self.destination and parent.exists() and not any(parent.iterdir()):
                     parent.rmdir()
             for k, delta in ((old, -1), (to, 1)):
@@ -387,7 +404,8 @@ class Job:
             self.error = "Claude Code was not found on this computer. Install it and sign in, or use Keywords mode."
             self.stop = {"kind": "missing", "message": self.error, "resets": None}
             raise InterruptedError
-        paths = list_files(self.source, self.recursive, self.destination)
+        paths = [p for p in list_files(self.source, self.recursive, self.destination)
+                 if kind_of(p) in self.selected_kinds]
         if self.limit and self.limit < len(paths):
             paths = sorted(random.Random(0).sample(paths, self.limit), key=lambda p: str(p).lower())
         for i, p in enumerate(paths):
@@ -585,8 +603,10 @@ class Job:
                 return
             if media.tags_enough(rec["info"]):
                 continue
-            with self.lock:  # the first time, this includes the model download, so say what is happening
-                before, self.phase = self.phase, "Listening to audio (first time: a 500 MB download)"
+            with self.lock:  # only mention the 500 MB download when the model is not cached yet
+                msg = ("Listening to audio" if media.speech_model_cached()
+                       else "Listening to audio (first time: a 500 MB download)")
+                before, self.phase = self.phase, msg
                 self._bump()
             try:
                 rec["speech"] = media.transcribe(Path(rec["src"]))
@@ -735,31 +755,55 @@ class Job:
             self.last_save = time.time()
             with self.lock:
                 rows = [dict(f) for f in self.files.values() if f.get("dest")]
-            if not rows:
+                preserved = list(self.preserved_prev)
+            if not rows and not preserved:
                 return
             self.destination.mkdir(parents=True, exist_ok=True)
             tmp = self.destination / (LOG_NAME + ".tmp")
+            csv_rows = [
+                (os.path.relpath(f["dest"], self.destination), self.labels.get(f["folder"], f["folder"]),
+                 f["summary"], f["pages"], f["src"], f["name"] if f.get("renamed") else "",
+                 "" if f.get("name_score") is None else f["name_score"])
+                for f in rows
+            ] + [
+                (p["dest"], p.get("label") or self.labels.get(p["folder"], p["folder"]),
+                 p.get("summary", ""), p.get("pages", 0), p["src"],
+                 Path(p["src"]).name if p.get("renamed") else p.get("renamed_from", ""),
+                 "" if p.get("name_score") is None else p["name_score"])
+                for p in preserved
+            ]
             with open(tmp, "w", newline="", encoding="utf-8-sig") as fh:
                 w = csv.writer(fh)
                 w.writerow(["file", "folder", "summary", "pages", "original_path", "renamed_from", "name_score"])
-                for f in sorted(rows, key=lambda f: (self.labels.get(f["folder"], ""), shown(f).lower())):
-                    w.writerow([os.path.relpath(f["dest"], self.destination), self.labels.get(f["folder"], f["folder"]),
-                                f["summary"], f["pages"], f["src"], f["name"] if f.get("renamed") else "",
-                                "" if f.get("name_score") is None else f["name_score"]])
+                for r in sorted(csv_rows, key=lambda r: (r[1], Path(r[0]).name.lower())):
+                    w.writerow(r)
             tmp.replace(self.destination / LOG_NAME)
+            prog_files = [
+                {"src": f["src"], "bytes": f["bytes"], "mtime_ns": f.get("mtime_ns", 0),
+                 "sha": f.get("sha"), "text_hash": f.get("text_hash"),
+                 "folder": f["folder"], "label": self.labels.get(f["folder"], f["folder"]),
+                 "kind": self.kinds.get(f["folder"]), "duration": round(f.get("duration") or 0, 1),
+                 "dest": os.path.relpath(f["dest"], self.destination), "summary": f["summary"],
+                 "pages": f["pages"], "note": f["note"], "renamed": f.get("renamed", ""),
+                 "name_score": f.get("name_score")}
+                for f in rows
+            ] + [
+                {"src": p["src"], "bytes": p.get("bytes", 0), "mtime_ns": p.get("mtime_ns", 0),
+                 "sha": p.get("sha"), "text_hash": p.get("text_hash"),
+                 "folder": p["folder"], "label": p.get("label") or self.labels.get(p["folder"], p["folder"]),
+                 "kind": p.get("kind") or self.kinds.get(p["folder"]), "duration": p.get("duration", 0.0),
+                 "dest": p["dest"], "summary": p.get("summary", ""),
+                 "pages": p.get("pages", 0), "note": p.get("note", ""), "renamed": p.get("renamed", ""),
+                 "name_score": p.get("name_score")}
+                for p in preserved
+            ]
             progress = {
                 "about": "Progress of the file sorter, so a stopped run can carry on. Safe to delete: the next run "
                          "then starts from the beginning.",
                 "version": 1, "source": str(self.source), "saved": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "mode": self.mode, "model": self.model if self.mode == "claude" else None,
                 "tokens_in": self.tokens_in, "tokens_out": self.tokens_out, "cost_usd": round(self.cost, 4),
-                "files": [{"src": f["src"], "bytes": f["bytes"], "mtime_ns": f.get("mtime_ns", 0),
-                           "sha": f.get("sha"), "text_hash": f.get("text_hash"),
-                           "folder": f["folder"], "label": self.labels.get(f["folder"], f["folder"]),
-                           "kind": self.kinds.get(f["folder"]), "duration": round(f.get("duration") or 0, 1),
-                           "dest": os.path.relpath(f["dest"], self.destination), "summary": f["summary"],
-                           "pages": f["pages"], "note": f["note"], "renamed": f.get("renamed", ""),
-                           "name_score": f.get("name_score")} for f in rows],
+                "files": prog_files,
             }
             tmp = self.destination / (PROGRESS_NAME + ".tmp")
             tmp.write_text(json.dumps(progress, ensure_ascii=False), encoding="utf-8")
@@ -792,11 +836,17 @@ class Job:
 
     def _restore_previous(self):
         """Mark files already sorted on an earlier run as done, so they are not read or sent to Claude again."""
-        prev = {os.path.normcase(str(Path(p["src"]))): p for p in self._previous()}
-        if not prev:
+        prev_list = self._previous()
+        if not prev_list:
             return
+        prev = {os.path.normcase(str(Path(p["src"]))): p for p in prev_list}
+        seen_srcs = {os.path.normcase(rec["src"]) for rec in self.files.values()}
+        preserved = [p for p in prev_list
+                     if os.path.normcase(str(Path(p["src"]))) not in seen_srcs
+                     and (self.destination / p["dest"]).is_file()]
         n = 0
         with self.lock:
+            self.preserved_prev = preserved
             for rec in self.files.values():
                 p = prev.get(os.path.normcase(rec["src"]))
                 if not p:
@@ -856,15 +906,19 @@ class Job:
             self._bump()
 
 
-def previous_progress(source: Path, destination: Path, recursive: bool) -> dict:
+def previous_progress(source: Path, destination: Path, recursive: bool,
+                      kinds: list[str] | tuple[str, ...] | set[str] | None = None) -> dict:
     """What an earlier (stopped or finished) run already sorted from this folder into this sorted folder.
     Read only: nothing is copied, moved or deleted. Shown on the dashboard before Start is pressed."""
     job = Job(source, destination, "claude", recursive)
     prev = job._previous()
     if not prev:
         return {"exists": False}
+    allowed = set(KINDS) if kinds is None else set(kinds)
     now = {}
     for p in list_files(source, recursive, destination):
+        if kind_of(p) not in allowed:
+            continue
         try:
             st = p.stat()
             now[os.path.normcase(str(p))] = (st.st_size, st.st_mtime_ns)

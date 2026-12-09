@@ -12,7 +12,7 @@ import threading
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -20,7 +20,8 @@ from pydantic import BaseModel
 
 from . import claude_code, thumbs
 from .paths import RESOURCES
-from .media import SUPPORTED
+from .media import AUDIO, PHOTO, SUPPORTED, VIDEO, kind_of, speech_model_cached
+from .pdf_utils import SUPPORTED as DOCUMENTS
 from .sorter import (BATCH, WORKERS, Job, default_destination, keyword_folders, load_categories, remove_copies,
                      list_files, previous_progress, save_categories, scan, suggest)
 
@@ -53,7 +54,9 @@ def health():
         _CLAUDE_VERSION["v"] = claude_code.version()
     return {"ok": True, "claude_code": _CLAUDE_VERSION["v"], "model": claude_code.MODEL if claude_code.MODEL in claude_code.MODELS else "sonnet",
             "models": list(claude_code.MODELS),
-            "batch": BATCH, "workers": WORKERS}
+            "batch": BATCH, "workers": WORKERS, "speech_cached": speech_model_cached(),
+            "formats": {"document": sorted(DOCUMENTS), "photo": sorted(PHOTO),
+                        "video": sorted(VIDEO), "audio": sorted(AUDIO)}}
 
 
 @app.get("/api/scan")
@@ -66,25 +69,29 @@ def scan_folder(path: str, recursive: bool = False, destination: str | None = No
 
 
 @app.get("/api/progress")
-def progress(path: str, recursive: bool = False, destination: str | None = None):
+def progress(path: str, recursive: bool = False, destination: str | None = None,
+             kinds: list[str] | None = Query(default=None)):
     """What an earlier run already sorted from this folder (read only), so the dashboard can show it
     before Start is pressed. {"exists": False} when nothing was sorted yet."""
     src = Path(clean(path)).expanduser()
     if not clean(path) or not src.is_dir():
         return {"exists": False}
-    return previous_progress(src, resolve_dest(src, destination), recursive)
+    return previous_progress(src, resolve_dest(src, destination), recursive, kinds=kinds)
 
 
 PREVIEW_MAX = 320  # pages on the globe
 
 
 @app.get("/api/previews")
-def previews(path: str, recursive: bool = False, destination: str | None = None):
+def previews(path: str, recursive: bool = False, destination: str | None = None,
+             kinds: list[str] | None = Query(default=None)):
     """A random (but stable) sample of the folder's files, for the globe before sorting starts."""
     src = Path(clean(path)).expanduser()
     if not clean(path) or not src.is_dir():
         return {"files": []}
-    files = [str(p) for p in list_files(src, recursive, resolve_dest(src, destination))]
+    allowed = set(kinds) if kinds is not None else None
+    files = [str(p) for p in list_files(src, recursive, resolve_dest(src, destination))
+             if allowed is None or kind_of(p) in allowed]
     random.Random(0).shuffle(files)
     return {"files": files[:PREVIEW_MAX]}
 
@@ -174,6 +181,7 @@ class JobRequest(BaseModel):
     model: Literal["haiku", "sonnet", "opus"] | None = None  # None: the default (sonnet, or CLAUDE_MODEL)
     rename: bool = False  # give sorted copies with meaningless names a clear one (Claude mode only)
     finish_with_keywords: bool = False  # after a plan limit: sort what is left with keywords, into Claude's folders
+    kinds: list[Literal["document", "photo", "video", "audio"]] | None = None
 
 
 @app.post("/api/jobs")
@@ -188,8 +196,12 @@ def start_job(req: JobRequest):
         if j.status in ("queued", "running"):
             raise HTTPException(409, "A sort is already running. Stop it first.")
     # a sorted folder from an earlier run is fine: the job carries on and skips what is already sorted
-    job = Job(src, dest, req.mode, req.recursive, max(req.limit, 0), req.model or claude_code.MODEL, req.rename,
-              keywords_fallback=req.finish_with_keywords)
+    try:
+        job = Job(src, dest, req.mode, req.recursive, max(req.limit, 0), req.model or claude_code.MODEL, req.rename,
+                  keywords_fallback=req.finish_with_keywords, kinds=req.kinds)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    thumbs.clear()
     JOBS[job.id] = job
     threading.Thread(target=job.run, daemon=True).start()
     return {"id": job.id}

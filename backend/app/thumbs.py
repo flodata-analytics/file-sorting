@@ -13,10 +13,11 @@ WIDTH = 72            # px: sharp enough for the 28 px card tiles on high-DPI sc
 _lock = threading.Lock()  # pdfium is not thread-safe
 
 
-# Word, Excel and CSV files are not drawn page by page: they get one coloured badge per file type.
-BADGES = {".docx": ("DOCX", (43, 87, 154)), ".doc": ("DOC", (43, 87, 154)), ".xlsx": ("XLSX", (33, 115, 70)),
-          ".xlsm": ("XLSM", (33, 115, 70)), ".xls": ("XLS", (33, 115, 70)), ".csv": ("CSV", (22, 128, 110)),
-          **{ext: (ext[1:].upper(), (126, 58, 162)) for ext in AUDIO}}
+# Word, PowerPoint, Excel and CSV files are not drawn page by page: they get one coloured badge per file type.
+BADGES = {".docx": ("DOCX", (43, 87, 154)), ".doc": ("DOC", (43, 87, 154)),
+          ".pptx": ("PPTX", (183, 71, 42)), ".pptm": ("PPTM", (183, 71, 42)), ".ppt": ("PPT", (183, 71, 42)),
+          ".xlsx": ("XLSX", (33, 115, 70)), ".xlsm": ("XLSM", (33, 115, 70)), ".xls": ("XLS", (33, 115, 70)),
+          ".csv": ("CSV", (22, 128, 110)), **{ext: (ext[1:].upper(), (126, 58, 162)) for ext in AUDIO}}
 
 
 def badge(ext: str) -> Path | None:
@@ -49,6 +50,18 @@ def _save(img, out: Path) -> Path:
     except OSError:  # Windows: the other request got there first
         tmp.unlink(missing_ok=True)
     return out
+
+
+def clear():
+    """Remove cached preview thumbnails from earlier runs so they do not accumulate across folders."""
+    if not CACHE.is_dir():
+        return
+    for p in list(CACHE.iterdir()):
+        if p.is_file():
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def thumb(path: Path) -> Path | None:

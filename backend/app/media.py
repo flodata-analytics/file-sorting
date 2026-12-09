@@ -139,6 +139,13 @@ _speech_lock = threading.Lock()  # one file at a time: the model already uses se
 _speech_model = None
 
 
+def speech_model_cached() -> bool:
+    """True when the speech model is already loaded in memory or cached in DATA/models."""
+    if _speech_model is not None:
+        return True
+    return any((DATA / "models").glob(f"models--*faster-whisper-{SPEECH_MODEL}*/snapshots/*/model.bin"))
+
+
 def _first_seconds(path: Path, seconds: int):
     """The start of the audio as 16 kHz mono numbers, without decoding the rest of a long file."""
     import av
@@ -173,8 +180,14 @@ def transcribe(path: Path, seconds: int = 60) -> str:
                 os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
                 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
                 from faster_whisper import WhisperModel
-                _speech_model = WhisperModel(SPEECH_MODEL, device="cpu", compute_type="int8",
-                                             download_root=str(DATA / "models"))
+                models_dir = DATA / "models"
+                models_dir.mkdir(parents=True, exist_ok=True)
+                try:
+                    _speech_model = WhisperModel(SPEECH_MODEL, device="cpu", compute_type="int8",
+                                                 download_root=str(models_dir), local_files_only=True)
+                except Exception:
+                    _speech_model = WhisperModel(SPEECH_MODEL, device="cpu", compute_type="int8",
+                                                 download_root=str(models_dir), local_files_only=False)
             except Exception as e:
                 raise SpeechUnavailable(str(e)) from e
         try:

@@ -9,7 +9,9 @@ import FoldersModal from "./components/FoldersModal.jsx";
 import FolderModal from "./components/FolderModal.jsx";
 import RenamedModal from "./components/RenamedModal.jsx";
 import ConfirmDialog from "./components/ConfirmDialog.jsx";
-import { api, duration, n } from "./lib.js";
+import { api, duration, KINDS, n } from "./lib.js";
+
+const ALL_KINDS = KINDS.map(([k]) => k);
 
 const saved = (k, d) => {
   try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; }
@@ -19,9 +21,13 @@ const TERMINAL = ["done", "cancelled", "error"];
 
 export default function App() {
   const [dark, setDark] = useState(() => saved("dark", false));
-  const [cfg, setCfg] = useState(() => ({
-    source: "", destination: "", mode: "claude", recursive: false, limit: 0, ...saved("cfg", {}),
-  }));
+  const [cfg, setCfg] = useState(() => {
+    const init = { source: "", destination: "", mode: "claude", recursive: false, limit: 0, kinds: ALL_KINDS, ...saved("cfg", {}) };
+    if (!Array.isArray(init.kinds)) init.kinds = ALL_KINDS;
+    return init;
+  });
+  const selectedKinds = cfg.kinds ?? ALL_KINDS;
+  const selectedKindsKey = selectedKinds.join(",");
   const [source, setSource] = useState(null);     // live scan of the source folder
   const [health, setHealth] = useState(null);
   const [categories, setCategories] = useState([]);
@@ -76,22 +82,27 @@ export default function App() {
   const [previous, setPrevious] = useState(null);
   const jobDone = job ? TERMINAL.includes(job.status) : null;
   useEffect(() => {
-    if (!cfg.source.trim() || !source?.exists) { setPrevious(null); return; }
+    if (jobDone) api("/health").then(setHealth).catch(() => {});
+  }, [jobDone]);
+  useEffect(() => {
+    if (!cfg.source.trim() || !source?.exists || !selectedKinds.length) { setPrevious(null); return; }
     let alive = true;
     const q = new URLSearchParams({ path: cfg.source, recursive: cfg.recursive, destination: cfg.destination });
+    selectedKinds.forEach((k) => q.append("kinds", k));
     const t = setTimeout(() => api(`/progress?${q}`).then((r) => alive && setPrevious(r.exists ? r : null)).catch(() => {}), 400);
     return () => { alive = false; clearTimeout(t); };
-  }, [cfg.source, cfg.recursive, cfg.destination, source?.exists, jobDone]);
+  }, [cfg.source, cfg.recursive, cfg.destination, source?.exists, jobDone, selectedKindsKey]);
 
   // ---- a sample of the folder's files, so the globe shows real pages before sorting ----
   const [previews, setPreviews] = useState([]);
   useEffect(() => {
-    if (!source?.exists || !source.count) { setPreviews([]); return; }
+    if (!source?.exists || !source.count || !selectedKinds.length) { setPreviews([]); return; }
     let alive = true;
     const q = new URLSearchParams({ path: cfg.source, recursive: cfg.recursive, destination: cfg.destination });
+    selectedKinds.forEach((k) => q.append("kinds", k));
     api(`/previews?${q}`).then((r) => alive && setPreviews(r.files)).catch(() => {});
     return () => { alive = false; };
-  }, [source?.exists, source?.count, cfg.source, cfg.recursive, cfg.destination]);
+  }, [source?.exists, source?.count, cfg.source, cfg.recursive, cfg.destination, selectedKindsKey]);
 
   // ---- live job updates over server-sent events ----
   const follow = useCallback((id) => {
@@ -201,8 +212,15 @@ export default function App() {
 
   // every folder gets a card from the start (empty ones dashed, like Duplicates), in the folder-list order
   const empty = (key, name, kind) => ({ key, name, kind, count: 0, bytes: 0, recent: [] });
-  // photo, video and audio folders show only when the chosen folder has such files
-  const hasKind = (kind) => (source?.exists && source.count ? !!source.kinds?.[kind || "document"] : (kind || "document") === "document");
+  // photo, video and audio folders show only when selected and the chosen folder has such files
+  const selectedCount = source?.exists
+    ? (source.kinds ? selectedKinds.reduce((s, k) => s + (source.kinds[k] || 0), 0) : source.count)
+    : 0;
+  const hasKind = (kind) => {
+    const k = kind || "document";
+    if (!selectedKinds.includes(k)) return false;
+    return source?.exists && source.count ? !!source.kinds?.[k] : k === "document";
+  };
   const plan = live ? live.all_folders.map((f) => [f.key, f.name, f.kind])
     : (cfg.mode === "claude" ? categories : keywordFolders).map((c) => [c.key, c.label, c.kind]);
   const used = new Map((view?.categories ?? []).map((c) => [c.key, c]));
@@ -283,7 +301,7 @@ export default function App() {
       <StatsRow source={source} job={view} onRenamed={live ? () => setShowRenamed(true) : undefined} />
 
       <LayoutGroup>
-        <Globe job={live} idleCount={!source?.exists ? 0 : previous ? previous.left : (cfg.limit ? Math.min(cfg.limit, source.count) : source.count)} previews={previews} setHidden={setFlying} pending={flying.size} />
+        <Globe job={live} idleCount={!source?.exists ? 0 : previous ? previous.left : (cfg.limit ? Math.min(cfg.limit, selectedCount) : selectedCount)} previews={previews} setHidden={setFlying} pending={flying.size} />
 
         {regular.length ? (
           <div>

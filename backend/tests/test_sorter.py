@@ -86,7 +86,7 @@ def test_mixed_folder_goes_into_the_right_places_and_originals_stay(folder):
     mixed(folder)
     before = hashes(folder)
     job = run(folder)
-    assert where(job) == {"bill.csv": "Invoices", "IMG_1.jpg": "Photos/Selfies",
+    assert where(job) == {"bill.csv": "Documents/Invoices", "IMG_1.jpg": "Photos/Selfies",
                           "VID_1.mp4": "Videos/Talking and selfie videos",
                           "song.mp3": "Audio/Songs and music", "AUD-2.wav": "Audio/Songs and music"}
     assert hashes(folder) == before
@@ -192,3 +192,63 @@ def test_keywords_mode_uses_names_and_details(folder):
                    "PTT-20260101-WA0001.wav": "Audio/Voice notes",
                    "Call recording Mom.wav": "Audio/Call recordings"}
     assert CALLS == []
+
+
+def test_documents_and_ppts_go_inside_documents_folder(folder):
+    import zipfile
+    pptx = folder / "q1_invoice.pptx"
+    with zipfile.ZipFile(pptx, "w") as zf:
+        zf.writestr(
+            "ppt/slides/slide1.xml",
+            '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"'
+            ' xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+            '<p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Tax Invoice 2026</a:t></a:r></a:p>'
+            '</p:txBody></p:sp></p:spTree></p:cSld></p:sld>',
+        )
+    ppt = folder / "deck.ppt"
+    ppt.write_bytes("Annual Report Summary".encode("utf-16-le"))
+    job = run(folder)
+    assert where(job) == {"q1_invoice.pptx": "Documents/Invoices", "deck.ppt": "Documents/Invoices"}
+    assert not (job.destination / "Presentations").exists()
+    assert not (job.destination / "Invoices").exists()
+    assert all(c["label"] != "Presentations" for c in sorter.default_categories())
+
+
+def test_sorting_only_selected_kinds_ignores_others_and_resumes_all_later(folder):
+    mixed(folder)
+    # 1. Sort only photos first
+    first = run(folder, kinds=["photo"])
+    assert where(first) == {"IMG_1.jpg": "Photos/Selfies"}
+    assert [k for k, _, _ in CALLS] == ["photo"]
+
+    # Previous progress reports 1 photo sorted when checking all kinds, and 0 when checking only documents
+    dest = sorter.default_destination(folder)
+    assert sorter.previous_progress(folder, dest, False, kinds=["document"]) == {"exists": False}
+    prog_all = sorter.previous_progress(folder, dest, False, kinds=["document", "photo", "video", "audio"])
+    assert prog_all["processed"] == 1 and prog_all["left"] == 4
+
+    # 2. Add a new photo (and a duplicate of IMG_1.jpg), then run with ALL kinds selected
+    CALLS.clear()
+    picture(2).save(folder / "IMG_2.jpg")
+    picture(1).save(folder / "IMG_1_copy.jpg")
+    second = run(folder, kinds=["document", "photo", "video", "audio"])
+    assert second.resumed == 1
+    sent_names = {i["name"] for _, its, _ in CALLS for i in its}
+    assert "IMG_1.jpg" not in sent_names
+    assert {"IMG_2.jpg", "bill.csv", "VID_1.mp4", "song.mp3", "AUD-2.wav"} <= sent_names
+    assert where(second)["IMG_1_copy.jpg"] == "_Duplicates"
+    assert where(second)["IMG_2.jpg"] == "Photos/Selfies"
+
+
+def test_partial_kind_runs_preserve_earlier_sorted_kinds_in_progress(folder):
+    mixed(folder)
+    # Run 1: photos only
+    run(folder, kinds=["photo"])
+    # Run 2: documents only (must not erase photos from sorter-progress.json / sorted.csv)
+    run(folder, kinds=["document"])
+    CALLS.clear()
+    # Run 3: all kinds -> both IMG_1.jpg and bill.csv are skipped!
+    third = run(folder, kinds=["document", "photo", "video", "audio"])
+    assert third.resumed == 2
+    sent_names = {i["name"] for _, its, _ in CALLS for i in its}
+    assert sent_names == {"VID_1.mp4", "song.mp3", "AUD-2.wav"}

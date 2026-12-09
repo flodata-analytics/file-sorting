@@ -29,7 +29,8 @@ export default function FoldersModal({ initial, defaults, source, recursive, mod
     setNote(null);
     try {
       const r = await api("/suggest", { method: "POST", body: { source, group_by: groupBy, recursive, model } });
-      replaceKind("document", r.folders);
+      const suggestedKinds = new Set(r.folders.map((f) => kindOf(f)));
+      setRows((rs) => [...rs.filter((x) => !suggestedKinds.has(kindOf(x))), ...r.folders]);
       setNote(`Claude looked at ${r.sampled} of your files and suggested ${r.folders.length} folders ` +
         `(${compact(r.tokens_in + r.tokens_out)} tokens). Edit anything, then Save.`);
     } catch (e) {
@@ -70,10 +71,6 @@ export default function FoldersModal({ initial, defaults, source, recursive, mod
         </>
       }
     >
-      <div className="mb-3">
-        <Segmented value={tab} onChange={setTab} options={KINDS} />
-      </div>
-      {tab === "document" && (
       <div className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-dashed border-zinc-300 p-3 dark:border-zinc-700">
         <Sparkles size={15} />
         <div className="min-w-0 flex-1 text-[12.5px]">
@@ -89,7 +86,10 @@ export default function FoldersModal({ initial, defaults, source, recursive, mod
         {!source && <span className="w-full text-[11px] text-zinc-500">Choose a folder first.</span>}
         {note && <span className="w-full text-[11.5px] text-zinc-600 dark:text-zinc-400">{note}</span>}
       </div>
-      )}
+
+      <div className="mb-3">
+        <Segmented value={tab} onChange={setTab} options={KINDS} />
+      </div>
 
       <div className="grid grid-cols-[16px_200px_1fr_28px] items-center gap-x-2 gap-y-1.5">
         <span />
