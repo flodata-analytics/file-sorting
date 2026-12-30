@@ -6,8 +6,6 @@ Point it at a folder of documents, photos, videos and audio. Claude looks at eve
 folders, writes a one-line summary of each, finds duplicates, and you watch it happen on a live dashboard on
 your own computer.
 
-Built on the same idea as [claude-photo-sorter](https://github.com/kairothq/claude-photo-sorter): it runs
-**Claude Code in the background on your own Claude plan, so no API key is needed.**
 
 ```
 backend/     FastAPI (Python): scan, duplicates, Claude Code labelling, copying
